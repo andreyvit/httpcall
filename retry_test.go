@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"strconv"
 	"strings"
 	"testing"
@@ -226,5 +227,31 @@ func TestExpiredFinalAttempt(t *testing.T) {
 	r.MaxAttempts = 1
 	if err := r.Do(); !errors.Is(err, context.DeadlineExceeded) || !r.Error.IsRetriable {
 		t.Fatal(err)
+	}
+}
+
+func TestDumpBeforeRetry(t *testing.T) {
+	const payload = "repeat me"
+	calls := make(chan struct{}, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		b, err := io.ReadAll(q.Body)
+		if err != nil || string(b) != payload || q.Header.Get("Content-Length") != strconv.Itoa(len(payload)) {
+			t.Errorf("body=%q length=%d err=%v", b, q.ContentLength, err)
+		}
+		calls <- struct{}{}
+		if len(calls) == 1 {
+			w.WriteHeader(503)
+		}
+	}))
+	defer srv.Close()
+	r := Request{Method: "POST", Path: srv.URL, RawRequestBody: []byte(payload), MaxAttempts: 2, RetryDelay: 1}
+	r.Started = func(r *Request) {
+		dump, err := httputil.DumpRequestOut(r.HTTPRequest, true)
+		if err != nil || !strings.HasSuffix(string(dump), payload) {
+			t.Fatalf("dump %q: %v", dump, err)
+		}
+	}
+	if err := r.Do(); err != nil || len(calls) != 2 {
+		t.Fatalf("calls=%d err=%v", len(calls), err)
 	}
 }

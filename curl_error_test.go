@@ -317,3 +317,15 @@ func TestNestedURLRedaction(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRedactedWrapper(t *testing.T) {
+	auth := errors.New("auth")
+	for _, cause := range []error{nil, errors.New("offline")} {
+		original := &url.Error{Op: "Get", URL: "https://example.com/x?token=secret", Err: cause}
+		err := sanitizeURLError(fmt.Errorf("%w: %w", auth, original))
+		var ue *url.Error
+		if !errors.Is(err, auth) || !errors.As(err, &ue) || ue.URL != "https://example.com/x" || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("wrapped error: %v", err)
+		}
+	}
+}

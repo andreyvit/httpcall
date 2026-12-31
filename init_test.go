@@ -17,6 +17,9 @@ func TestURLConstruction(t *testing.T) {
 		base, path, want string
 		params           map[string]string
 	}{
+		{"", base + "/my dir/{id}", base + "/my%20dir/a%2Fb", map[string]string{"{id}": "a/b"}},
+		{"", base + "/☀/{id}", base + "/%E2%98%80/a%2Fb", map[string]string{"{id}": "a/b"}},
+		{"", base + "/x?id={id}", base + "/x?id=a%2Bb%26mode%3Dx", map[string]string{"{id}": "a+b&mode=x"}},
 		{"", "https://e.com/projects/g%2Fp/issues/{id}", "https://e.com/projects/g%2Fp/issues/7", map[string]string{"{id}": "7"}},
 		{"", "https://e.com/x?id={id}", "https://e.com/x?id=a%2Fb", map[string]string{"{id}": "a/b"}},
 		{"", "https://{shop}.e.com/x/{id}", "https://demo.e.com/x/a%2Fb", map[string]string{"{shop}": "demo", "{id}": "a/b"}},
@@ -163,5 +166,43 @@ func TestSuppliedHeaderAliases(t *testing.T) {
 	(&Request{HTTPRequest: req}).Init()
 	if req.Header.Get("X-Test") != "value" {
 		t.Fatal(req.Header)
+	}
+}
+
+func TestCloneOneShotBody(t *testing.T) {
+	original := io.NopCloser(strings.NewReader("original"))
+	req, _ := http.NewRequest("POST", "https://example.com/x", original)
+	failure := errors.New("cannot reopen")
+	r := &Request{HTTPRequest: req, HTTPClient: &http.Client{Transport: rtFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("unexpected send")
+		return nil, nil
+	})}}
+	t.Cleanup(func() {
+		b, err := io.ReadAll(original)
+		if err != nil || string(b) != "original" {
+			t.Fatalf("original %q: %v", b, err)
+		}
+	})
+	for i := range 8 {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			t.Parallel()
+			template := *r
+			template.HTTPRequest = req.Clone(req.Context())
+			if i%2 == 1 {
+				template.HTTPRequest.GetBody = func() (io.ReadCloser, error) { return nil, failure }
+			}
+			c := template.Clone()
+			c.Started = func(c *Request) {
+				if c.HTTPRequest.Body == original {
+					t.Fatal("shared reader")
+				}
+				if _, err := httputil.DumpRequestOut(c.HTTPRequest, true); err == nil {
+					t.Fatal("dump succeeded")
+				}
+			}
+			if err := c.Do(); err == nil || c.Error.IsRetriable || i%2 == 1 && !errors.Is(err, failure) {
+				t.Fatalf("replay: %v", err)
+			}
+		})
 	}
 }

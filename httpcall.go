@@ -91,6 +91,7 @@ type Request struct {
 
 	// PathParams replaces literal keys in Path in one pass, longest match
 	// first. Values are path-escaped once, so "hello/world" becomes "hello%2Fworld".
+	// In a standalone URL's query string, values use url.QueryEscape instead.
 	PathParams map[string]string
 
 	// Non-empty QueryParams replace the URL query.
@@ -298,14 +299,10 @@ func (r *Request) Clone() *Request {
 		if r.initDone {
 			result.Headers = result.HTTPRequest.Header
 		}
-		if hasBody(result.HTTPRequest) {
+		if hasBody(result.HTTPRequest) && !result.refreshBody() {
+			// Hooks must never see the original one-shot reader.
+			result.HTTPRequest.Body = unreplayableBody{}
 			result.consumedBody = result.HTTPRequest.Body
-			if result.HTTPRequest.GetBody != nil {
-				if body, err := result.HTTPRequest.GetBody(); err == nil {
-					result.HTTPRequest.Body = body
-					result.consumedBody = nil
-				}
-			}
 		}
 	}
 	return result
@@ -581,6 +578,11 @@ func (r *Request) Do() error {
 	}
 
 	for {
+		// Hooks may inspect or replace the reader. Leave replay failures for
+		// doOnce so a hook can still supply a replacement.
+		if hasBody(r.HTTPRequest) && r.bodyWasConsumed() {
+			r.refreshBody()
+		}
 		r.Attempts++
 		if r.ShouldStart != nil {
 			if err := r.ShouldStart(r); err != nil {
@@ -660,6 +662,26 @@ func (r *Request) retryCanceled() bool {
 	} else if !errors.Is(r.Error.Cause, err) {
 		r.Error.Cause = fmt.Errorf("%w (%w)", r.Error.Cause, err)
 	}
+	return true
+}
+
+type unreplayableBody struct{}
+
+func (unreplayableBody) Read([]byte) (int, error) {
+	return 0, errors.New("cannot replay request body without GetBody")
+}
+func (unreplayableBody) Close() error { return nil }
+
+func (r *Request) refreshBody() bool {
+	if r.HTTPRequest.GetBody == nil {
+		return false
+	}
+	body, err := r.HTTPRequest.GetBody()
+	if err != nil {
+		return false
+	}
+	r.HTTPRequest.Body = body
+	r.consumedBody = nil
 	return true
 }
 
@@ -817,7 +839,7 @@ func (r *Request) buildURL() (*url.URL, error) {
 	if standalone {
 		base = r.Path
 		if override == "" && len(r.PathParams) > 0 {
-			base = strings.NewReplacer(pathReplacements(r.PathParams)...).Replace(base)
+			base = expandStandaloneURL(base, r.PathParams)
 		}
 	}
 	u, err := url.Parse(base)
@@ -852,7 +874,34 @@ func (r *Request) buildURL() (*url.URL, error) {
 	return u, nil
 }
 
-func pathReplacements(params map[string]string) []string {
+func expandStandaloneURL(raw string, params map[string]string) string {
+	before, query, hasQuery := strings.Cut(raw, "?")
+	before = strings.NewReplacer(paramReplacements(params, url.PathEscape)...).Replace(before)
+	// Raw spaces or Unicode make net/url discard RawPath, losing escaped
+	// slashes. Escape just those bytes and leave existing escapes untouched.
+	start := 0
+	if i := strings.Index(before, "://"); i >= 0 && !strings.HasPrefix(before, "/") {
+		start = i + 3
+		host, _, _ := strings.Cut(before[start:], "/")
+		start += len(host)
+	}
+	var buf strings.Builder
+	buf.WriteString(before[:start])
+	for i := start; i < len(before); i++ {
+		if before[i] == ' ' || before[i] >= 0x80 {
+			buf.WriteString(url.PathEscape(before[i : i+1]))
+		} else {
+			buf.WriteByte(before[i])
+		}
+	}
+	if hasQuery {
+		buf.WriteByte('?')
+		buf.WriteString(strings.NewReplacer(paramReplacements(params, url.QueryEscape)...).Replace(query))
+	}
+	return buf.String()
+}
+
+func paramReplacements(params map[string]string, escape func(string) string) []string {
 	keys := make([]string, 0, len(params))
 	for k := range params {
 		if k != "" {
@@ -862,7 +911,7 @@ func pathReplacements(params map[string]string) []string {
 	sort.Slice(keys, func(i, j int) bool { return len(keys[i]) > len(keys[j]) })
 	pairs := make([]string, 0, len(keys)*2)
 	for _, k := range keys {
-		pairs = append(pairs, k, url.PathEscape(params[k]))
+		pairs = append(pairs, k, escape(params[k]))
 	}
 	return pairs
 }
@@ -870,7 +919,7 @@ func pathReplacements(params map[string]string) []string {
 // Escape literals and substitute parameters in one pass. Neither escaped
 // bytes nor parameter values should be interpreted as more placeholders.
 func expandPath(path string, params map[string]string) string {
-	pairs := pathReplacements(params)
+	pairs := paramReplacements(params, url.PathEscape)
 	var seen [256]bool
 	for i := 0; i < len(path); i++ {
 		b := path[i]
@@ -944,9 +993,19 @@ type redactedCause struct {
 func (e redactedCause) Error() string { return e.message }
 func (e redactedCause) Unwrap() error { return e.cause }
 
+// Traverse the sanitized URL first for errors.As, then the original
+// wrapper so errors.Is still finds sibling causes.
+type redactedWrapper struct{ clean, orig error }
+
+func (w redactedWrapper) Error() string   { return w.clean.Error() }
+func (w redactedWrapper) Unwrap() []error { return []error{w.clean, w.orig} }
+
 func sanitizeURLError(err error) error {
-	var ue *url.Error
-	if !errors.As(err, &ue) {
+	ue, ok := err.(*url.Error)
+	if !ok {
+		if errors.As(err, &ue) {
+			return redactedWrapper{clean: sanitizeURLError(ue), orig: err}
+		}
 		return err
 	}
 	clean := *ue
@@ -968,6 +1027,10 @@ func sanitizeURLError(err error) error {
 		}
 	}
 	clean.URL = raw
+	if ue.Err == nil {
+		clean.Err = errors.New("URL error")
+		return &clean
+	}
 	switch {
 	case strings.Contains(ue.Err.Error(), "failed to parse Location header"):
 		clean.Err = redactedCause{"failed to parse Location header", ue.Err}

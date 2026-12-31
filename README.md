@@ -169,7 +169,7 @@ r := &httpcall.Request{
 // -> https://api.example.com/v1/widgets/hello%2Fworld
 ```
 
-Keys match literally in one pass, longest first. Pass unescaped values. Earlier versions could send `hello%252Fworld` when joining paths. Check any workarounds for double encoding before upgrading.
+Keys match literally in one pass, longest first. Pass unescaped values. In a standalone URL, placeholders in the query use `url.QueryEscape` so characters like `&` stay inside the value. Earlier versions could send `hello%252Fworld` when joining paths. Check any workarounds for double encoding before upgrading.
 
 Use `FullURLOverride` for pagination links. Both forms ignore `PathParams`.
 

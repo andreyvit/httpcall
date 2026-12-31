@@ -4,7 +4,7 @@
 
 Go library for making typical non-streaming single-roundtrip HTTP API calls. Yes, really.
 
-[Install](#install) · [Composable configuration](#composable-configuration) · [Retries and rate limiting](#retries-and-rate-limiting) · [Errors](#errors) · [API reference](https://pkg.go.dev/github.com/andreyvit/httpcall)
+[Install](#install) · [Composable configuration](#composable-configuration) · [Errors](#errors) · [Retries and rate limiting](#retries-and-rate-limiting) · [API reference](https://pkg.go.dev/github.com/andreyvit/httpcall)
 
 ```go
 ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -79,7 +79,7 @@ func (app *MyApp) ConfigureHTTPRequest(r *httpcall.Request) {
 
 func (svc *SomeService) ConfigureHTTPRequest(r *httpcall.Request) {
 	r.BaseURL = "https://api.example.com/v1"
-	r.ParseErrorResponse = parseSomeServiceErrorResponse
+	r.ParseErrorResponse = parseAPIError
 	svc.app.ConfigureHTTPRequest(r)
 }
 
@@ -95,7 +95,8 @@ func (svc *SomeService) listWidgets(ctx context.Context) ([]*Widget, error) {
 		MaxAttempts: 3,
 	}
 	svc.ConfigureHTTPRequest(r)
-	return widgets, r.Do()
+	err := r.Do()
+	return widgets, err
 }
 ```
 
@@ -141,13 +142,13 @@ r := &httpcall.Request{
 }
 ```
 
-httpcall always reads the full response body into `r.RawResponseBody` (up to `MaxResponseLength`). On 2xx responses:
+httpcall always reads the full response body into `r.RawResponseBody` (up to `MaxResponseLength`). On fully read 2xx responses:
 
-- `ParseResponse`, if set, runs on every 2xx response including 204 and empty bodies.
+- `ParseResponse`, if set, runs on every fully read 2xx response including 204 and empty bodies.
 - Otherwise `OutputPtr: nil` ignores the body, `*[]byte` shares the `RawResponseBody` slice, and any other pointer receives decoded JSON (an empty body fails JSON decoding).
 - `ValidateOutput`, if set, runs after parsing and fails the call with `IsRetriable = false` if it returns an error.
 
-Non-2xx responses run `ParseErrorResponse` if set.
+Fully read non-2xx responses run `ParseErrorResponse` if set.
 
 ## Errors
 
@@ -155,7 +156,7 @@ Any error returned by `Do()` is an `*httpcall.Error` exposing `StatusCode`, `Raw
 
 ### Custom error responses and categories
 
-`ParseErrorResponse` runs on non-2xx responses after reading the body, before rate-limit delay initialization and before `Failed`. It can set `Type`/`Message`, adjust `IsRetriable`/`RetryDelay`, suppress body logging (`PrintResponseBody = false`), attach pointer-compared `*httpcall.ErrorCategory` values via `AddCategory`, or clear `r.Error = nil` to treat the call as successful.
+`ParseErrorResponse` runs on non-2xx responses after reading the body, before rate-limit delay initialization and before `Failed`. It can set `Type`/`Message`, adjust `IsRetriable`/`RetryDelay`, suppress body logging (`PrintResponseBody = false`), attach pointer-compared `*httpcall.ErrorCategory` values via `AddCategory`, or clear `r.Error = nil` to treat the call as successful (use sparingly).
 
 ```go
 var InvalidEmailCategory = &httpcall.ErrorCategory{Name: "invalid_email"}
@@ -198,6 +199,8 @@ if errors.As(err, &e) && e.IsRetriable && e.RetryDelay > 0 {
 
 For logs, `e.Error()` includes `CallID` and status code; `e.ShortError()` omits them when your logger already prints them. On URL setup and transport errors, httpcall strips userinfo, query strings, and fragments from `*url.Error.URL` (paths, response bodies, and custom errors can still carry secrets).
 
+### Hook lifecycle
+
 `Finished` runs once if at least one attempt passed `ShouldStart`. Init failure or a first-attempt veto leaves `Attempts == 0` and skips `Finished`; a retry veto sets `r.Error` and runs `Finished` with the count of prior attempts. `Duration` measures the last attempt. On retries, `ShouldStart` and `Started` can inspect the previous error and response; `Started` can refresh headers or tracing on `r.HTTPRequest` (if replacing `HTTPRequest.Body`, update `GetBody` too).
 
 ## Retries and rate limiting
@@ -205,10 +208,10 @@ For logs, `e.Error()` includes `CallID` and status code; `e.ShortError()` omits 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="_docs/diagram-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="_docs/diagram-light.svg">
-  <img alt="Retry and hook lifecycle: each attempt runs ShouldStart, Started, send and read, then 2xx parsing to Finished; on errors, httpcall computes rate-limit delay, runs Failed, and either stops at Finished or sleeps and loops back to ShouldStart." src="_docs/diagram-light.svg">
+  <img alt="Retry and hook lifecycle: each attempt runs ShouldStart, Started, send and parse, and rate-limit delay (on both 2xx and error responses); successful attempts go to Finished, while failed attempts run Failed and either stop at Finished or sleep and loop back to ShouldStart." src="_docs/diagram-light.svg">
 </picture>
 
-Set `MaxAttempts > 1` to retry automatically on network errors (including interrupted body reads), HTTP 5xx, and HTTP 429 on any method. `IsIdempotent()` reports GET or HEAD without initializing the request; only those methods also retry default JSON decode errors that look like non-JSON proxy responses (empty or not starting with `{` or `[`).
+Set `MaxAttempts > 1` to retry automatically on network errors (including interrupted body reads), HTTP 5xx, and HTTP 429 on any method. `IsIdempotent()` reports GET or HEAD without initializing the request; only those methods also retry default JSON decode errors that look like non-JSON proxy responses (empty or not starting with `{` or `[` after whitespace).
 
 Library-built requests replay their body automatically across retries and repeated `Do()` calls. A caller-supplied `HTTPRequest` with a body needs `GetBody` to replay; without it, retries return the original failure and a second `Do()` fails before sending. An explicit `Request.Context` overrides `HTTPRequest.Context()`, and cancellation stops retries including during sleep (while a per-attempt `HTTPClient.Timeout` can still retry if the context is active).
 
@@ -223,7 +226,7 @@ Retry timeline per attempt:
 
 ### Default rate-limit headers
 
-`ComputeDefaultRateLimitDelay` treats HTTP 429 or `RateLimit-Remaining` / `X-Ratelimit-Remaining == 0` as rate-limited. A valid `Retry-After` (seconds or HTTP date) takes priority and also applies to any HTTP 5xx. Next come `X-RateLimit-Reset-After`, `RateLimit-Reset`, and `X-RateLimit-Reset` (fractional seconds; values `>= 1e9` are Unix seconds and `>= 1e12` are Unix milliseconds), falling back to `RateLimitFallbackDelay` (default 1m). Tune with `MinRateLimitDelay`, `RateLimitExtraBuffer`, `RateLimitFallbackDelay`, and `MaxAllowedDelay`, or disable with `ComputeRateLimitDelay = httpcall.NoRateLimitDelay`.
+`ComputeDefaultRateLimitDelay` treats HTTP 429 or `X-Ratelimit-Remaining` (or `RateLimit-Remaining`) `== 0` as rate-limited. A valid `Retry-After` (seconds or HTTP date) takes priority and also applies to any HTTP 5xx (a plain 5xx without a valid `Retry-After` or rate-limit signal uses the ordinary retry delay). Next come `X-RateLimit-Reset-After` (always delta seconds), then `RateLimit-Reset` and `X-RateLimit-Reset` (delta seconds, or Unix seconds `>= 1e9` / Unix milliseconds `>= 1e12`), all accepting fractional seconds, falling back to `RateLimitFallbackDelay` (default 1m). Tune with `MinRateLimitDelay`, `RateLimitExtraBuffer`, `RateLimitFallbackDelay`, and `MaxAllowedDelay`, or disable with `ComputeRateLimitDelay = httpcall.NoRateLimitDelay`.
 
 ### Exponential backoff
 

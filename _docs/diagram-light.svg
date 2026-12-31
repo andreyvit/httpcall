@@ -1,62 +1,52 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 184" width="680" height="184" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 156" width="680" height="156" fill="none">
   <defs>
-    <marker id="arrow-light" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <marker id="arrow-light" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
       <path d="M1 1.2 L7 4 L1 6.8 Z" fill="#475569"/>
     </marker>
   </defs>
 
-  <rect x="1" y="1" width="678" height="182" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+  <rect x="1" y="1" width="678" height="154" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
 
-  <!-- Top row: happy path -->
-  <rect x="20" y="22" width="116" height="36" rx="8" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.5"/>
-  <text x="78" y="44.5" text-anchor="middle" fill="#0f172a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="600">ShouldStart</text>
+  <!-- Top row: per-attempt flow (rate-limit delay runs on both 2xx and error paths) -->
+  <rect x="18" y="20" width="118" height="38" rx="8" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.5"/>
+  <text x="77" y="44" text-anchor="middle" fill="#0f172a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="600">ShouldStart</text>
 
-  <rect x="158" y="22" width="84" height="36" rx="8" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.5"/>
-  <text x="200" y="44.5" text-anchor="middle" fill="#0f172a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="600">Started</text>
+  <rect x="154" y="20" width="84" height="38" rx="8" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.5"/>
+  <text x="196" y="44" text-anchor="middle" fill="#0f172a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="600">Started</text>
 
-  <rect x="264" y="22" width="116" height="36" rx="8" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
-  <text x="322" y="44.5" text-anchor="middle" fill="#1e293b" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="500">send &amp; read</text>
+  <rect x="256" y="20" width="116" height="38" rx="8" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="314" y="44" text-anchor="middle" fill="#1e293b" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14.5" font-weight="500">send &amp; parse</text>
 
-  <rect x="402" y="22" width="114" height="36" rx="8" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.5"/>
-  <text x="459" y="44.5" text-anchor="middle" fill="#14532d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="500">2xx &amp; parse</text>
+  <rect x="390" y="20" width="136" height="38" rx="8" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="458" y="44" text-anchor="middle" fill="#1e293b" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14.5" font-weight="500">rate-limit delay</text>
 
-  <rect x="556" y="22" width="104" height="36" rx="8" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.5"/>
-  <text x="608" y="44.5" text-anchor="middle" fill="#0f172a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="600">Finished</text>
+  <rect x="564" y="20" width="98" height="38" rx="8" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.5"/>
+  <text x="613" y="44" text-anchor="middle" fill="#0f172a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="600">Finished</text>
 
-  <!-- Bottom row: error & retry path -->
-  <rect x="28" y="96" width="100" height="36" rx="8" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
-  <text x="78" y="118.5" text-anchor="middle" fill="#1e293b" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="500">retry sleep</text>
+  <!-- Bottom row: failure & retry branch -->
+  <rect x="22" y="96" width="110" height="38" rx="8" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="77" y="120" text-anchor="middle" fill="#1e293b" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14.5" font-weight="500">retry sleep</text>
 
-  <rect x="246" y="96" width="152" height="36" rx="8" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
-  <text x="322" y="118.5" text-anchor="middle" fill="#1e293b" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="500">rate-limit delay</text>
-
-  <rect x="420" y="96" width="96" height="36" rx="8" fill="#fff1f2" stroke="#e11d48" stroke-width="1.5"/>
-  <text x="468" y="118.5" text-anchor="middle" fill="#881337" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="600">Failed</text>
+  <rect x="408" y="96" width="100" height="38" rx="8" fill="#fff1f2" stroke="#e11d48" stroke-width="1.5"/>
+  <text x="458" y="120" text-anchor="middle" fill="#881337" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="600">Failed</text>
 
   <!-- Top row connectors -->
-  <path d="M136 40 H156" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow-light)"/>
-  <path d="M242 40 H262" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow-light)"/>
-  <path d="M380 40 H400" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow-light)"/>
-  <path d="M516 40 H554" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow-light)"/>
-  <text x="535" y="33" text-anchor="middle" fill="#15803d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="600">ok</text>
+  <path d="M136 39 H152" stroke="#475569" stroke-width="1.7" marker-end="url(#arrow-light)"/>
+  <path d="M238 39 H254" stroke="#475569" stroke-width="1.7" marker-end="url(#arrow-light)"/>
+  <path d="M372 39 H388" stroke="#475569" stroke-width="1.7" marker-end="url(#arrow-light)"/>
+  <path d="M526 39 H562" stroke="#475569" stroke-width="1.7" marker-end="url(#arrow-light)"/>
+  <text x="544" y="31" text-anchor="middle" fill="#15803d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="600">ok</text>
 
-  <!-- Failure branch from send & read and 2xx & parse into rate-limit delay -->
-  <path d="M322 58 V94" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow-light)"/>
-  <path d="M459 58 V70 Q459 76 453 76 H322" stroke="#475569" stroke-width="1.6"/>
-  <text x="313" y="81" text-anchor="end" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="500">non-2xx / error</text>
-
-  <!-- rate-limit delay -> Failed -->
-  <path d="M398 114 H418" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow-light)"/>
+  <!-- rate-limit delay -> Failed (err) -->
+  <path d="M458 58 V94" stroke="#475569" stroke-width="1.7" marker-end="url(#arrow-light)"/>
+  <text x="448" y="81" text-anchor="end" fill="#be123c" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="600">err</text>
 
   <!-- Failed -> Finished (stop) -->
-  <path d="M516 114 H600 Q608 114 608 106 V60" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow-light)"/>
-  <text x="562" y="106" text-anchor="middle" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="600">stop</text>
+  <path d="M508 115 H605 Q613 115 613 107 V60" stroke="#475569" stroke-width="1.7" marker-end="url(#arrow-light)"/>
+  <text x="562" y="107" text-anchor="middle" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="600">stop</text>
 
-  <!-- Failed -> retry sleep -> ShouldStart -->
-  <path d="M468 132 V146 Q468 153 461 153 H85 Q78 153 78 146 V134" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow-light)"/>
-  <text x="274" y="147" text-anchor="middle" fill="#0f766e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="600">retry</text>
-  <path d="M78 96 V60" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow-light)"/>
-
-  <!-- Footnote -->
-  <text x="340" y="172" text-anchor="middle" fill="#64748b" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">ParseErrorResponse runs on non-2xx before rate-limit delay; ShouldStart veto on attempt 1 skips Finished.</text>
+  <!-- Failed -> retry sleep -> ShouldStart (retry) -->
+  <path d="M408 115 H134" stroke="#475569" stroke-width="1.7" marker-end="url(#arrow-light)"/>
+  <text x="271" y="107" text-anchor="middle" fill="#0f766e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="600">retry</text>
+  <path d="M77 96 V60" stroke="#475569" stroke-width="1.7" marker-end="url(#arrow-light)"/>
 </svg>

@@ -32,8 +32,9 @@
 // interrupted response reads), HTTP 5xx, HTTP 429, and GET/HEAD default JSON
 // parse failures that look like non-JSON proxy responses. Rate-limit headers
 // are parsed by [ComputeDefaultRateLimitDelay] (disable with
-// [NoRateLimitDelay]) and capped at [Request.MaxAllowedDelay] (default
-// [DefaultMaxAllowedDelay]).
+// [NoRateLimitDelay]). If the delay exceeds [Request.MaxAllowedDelay] (default
+// [DefaultMaxAllowedDelay]; negative disables the limit), [Request.Do] returns
+// the error without retrying.
 //
 // # Important invariants
 //

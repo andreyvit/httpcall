@@ -54,14 +54,17 @@ func NoRateLimitDelay(_ *Request) time.Duration {
 // headers on [Request.HTTPResponse].
 //
 // A response is treated as rate-limited on HTTP 429 (Too Many Requests) or when
-// RateLimit-Remaining / X-Ratelimit-Remaining equals 0.
+// X-Ratelimit-Remaining (checked first, taking precedence over
+// RateLimit-Remaining) equals 0.
 //
-// Header precedence (malformed values are skipped):
+// Header precedence (malformed values are skipped; all numeric headers accept
+// fractional seconds):
 //
 //  1. Retry-After (seconds or HTTP date), also honored on any HTTP 5xx
-//  2. X-Ratelimit-Reset-After (delta seconds, including fractions)
-//  3. RateLimit-Reset, then X-Ratelimit-Reset (delta seconds, Unix seconds when
-//     >= 1e9, or Unix milliseconds when >= 1e12; all accept fractional seconds)
+//  2. X-Ratelimit-Reset-After (always delta seconds)
+//  3. RateLimit-Reset, then X-Ratelimit-Reset (delta seconds, or Unix seconds
+//     when >= 1e9 and Unix milliseconds when >= 1e12; these Unix timestamp
+//     thresholds apply only to these two headers)
 //
 // The returned delay is at least [Request.MinRateLimitDelay] (default
 // [DefaultMinRateLimitDelay]) and includes [Request.RateLimitExtraBuffer]

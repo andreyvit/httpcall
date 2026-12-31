@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/andreyvit/httpcall"
@@ -74,14 +75,18 @@ func ExampleRequest_composableConfiguration() {
 }
 
 func ExampleRequest_retries() {
+	var mu sync.Mutex
 	var bodies []string
 	var keys []string
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
 		bodies = append(bodies, string(body))
 		keys = append(keys, r.Header.Get("Idempotency-Key"))
-		if len(bodies) == 1 {
+		attempt := len(bodies)
+		mu.Unlock()
+		if attempt == 1 {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
@@ -110,8 +115,13 @@ func ExampleRequest_retries() {
 
 	err := r.Do()
 
+	mu.Lock()
+	sameBody := len(bodies) == 2 && bodies[0] == `{"item":"widget"}` && bodies[0] == bodies[1]
+	sameKey := len(keys) == 2 && keys[0] == "order-42" && keys[1] == "order-42"
+	mu.Unlock()
+
 	fmt.Println(err == nil, r.Attempts, out.ID)
-	fmt.Println(bodies[0] == bodies[1], keys[0] == "order-42" && keys[1] == "order-42")
+	fmt.Println(sameBody, sameKey)
 	// Output:
 	// true 2 ord_1
 	// true true
@@ -181,6 +191,9 @@ func ExampleRequest_Clone() {
 	r2.PathParams = map[string]string{"{id}": "two"}
 	r2.OutputPtr = &second
 
-	fmt.Println(r1.Do() == nil, first.ID, r2.Do() == nil, second.ID)
+	err1 := r1.Do()
+	err2 := r2.Do()
+
+	fmt.Println(err1 == nil, first.ID, err2 == nil, second.ID)
 	// Output: true one true two
 }

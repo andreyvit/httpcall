@@ -190,8 +190,8 @@ type Request struct {
 	RateLimitFallbackDelay time.Duration
 
 	// RateLimitDelay is the computed rate-limit delay from the last attempt.
-	// It is set right after the HTTP round-trip completes (after doOnce, before
-	// Failed hooks and retry decisions).
+	// It is set right after the HTTP round-trip completes, before Failed hooks
+	// and retry decisions.
 	RateLimitDelay time.Duration
 
 	// MaxAllowedDelay is an upper bound for retry sleeps.
@@ -244,9 +244,9 @@ type Request struct {
 	// Attempts is the number of attempts performed by the most recent [Request.Do].
 	Attempts int
 
-	// HTTPResponse is set after the HTTP round-trip succeeds. Its Body has
-	// already been read and closed by the time hooks and callers inspect it;
-	// read [Request.RawResponseBody] instead.
+	// HTTPResponse is set after the HTTP round-trip succeeds. Its Body is
+	// already consumed when hooks run, and closed when the attempt ends; read
+	// [Request.RawResponseBody] instead.
 	HTTPResponse *http.Response
 
 	// RawResponseBody is the raw body read from HTTPResponse.Body (bounded by

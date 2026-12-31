@@ -170,3 +170,61 @@ func TestRetryLifecycle(t *testing.T) {
 		}
 	}
 }
+
+func TestFinalAttemptPreservesRetryPolicy(t *testing.T) {
+	for _, limit := range []int{1, 2} {
+		ctx, cancel := context.WithCancel(context.Background())
+		r := retryRequest(func(*http.Request) (*http.Response, error) { return &http.Response{StatusCode: 503}, nil })
+		r.Context = ctx
+		r.MaxAttempts = limit
+		r.Failed = func(r *Request) {
+			if r.Attempts == limit {
+				cancel()
+			}
+		}
+		err := r.Do()
+		cancel()
+		if err == nil || r.Attempts != limit || !r.Error.IsRetriable || r.Error.Cause != nil {
+			t.Fatalf("limit %d: %v", limit, err)
+		}
+	}
+}
+
+func TestStartedReplacesBody(t *testing.T) {
+	for _, initial := range [][]byte{nil, []byte("old")} {
+		calls := 0
+		r := retryRequest(func(q *http.Request) (*http.Response, error) {
+			defer q.Body.Close()
+			b, err := io.ReadAll(q.Body)
+			if string(b) != "new" || err != nil {
+				t.Fatalf("body %q: %v", b, err)
+			}
+			calls++
+			if calls == 1 {
+				return &http.Response{StatusCode: 500}, nil
+			}
+			return &http.Response{StatusCode: 200}, nil
+		})
+		r.Method = "POST"
+		r.RawRequestBody = initial
+		r.Started = func(r *Request) {
+			q := r.HTTPRequest
+			q.Body = io.NopCloser(strings.NewReader("new"))
+			q.GetBody = func() (io.ReadCloser, error) { return nil, errors.New("should use replacement") }
+		}
+		if err := r.Do(); err != nil || calls != 2 {
+			t.Fatalf("%d sends: %v", calls, err)
+		}
+	}
+}
+
+func TestExpiredFinalAttempt(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	r := retryRequest(func(q *http.Request) (*http.Response, error) { return nil, q.Context().Err() })
+	r.Context = ctx
+	r.MaxAttempts = 1
+	if err := r.Do(); !errors.Is(err, context.DeadlineExceeded) || !r.Error.IsRetriable {
+		t.Fatal(err)
+	}
+}

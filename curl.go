@@ -1,9 +1,8 @@
 package httpcall
 
 import (
-	"fmt"
-
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -14,14 +13,17 @@ import (
 // Runtime preparation errors produce a shell comment.
 func (r *Request) Curl() string {
 	if err := r.init(); err != nil {
-		return fmt.Sprintf("# curl unavailable: %q", err.Error())
+		return "# curl unavailable: " + ShellQuote(strconv.Quote(err.Error()))
+	}
+	if r.HTTPRequest.URL == nil {
+		return "# curl unavailable: " + ShellQuote(strconv.Quote("missing request URL"))
 	}
 
 	var buf strings.Builder
 	buf.WriteString("curl")
 	buf.WriteString(" -i")
 	switch method := r.HTTPRequest.Method; method {
-	case "GET":
+	case "", "GET":
 	case "HEAD":
 		buf.WriteString(" -I")
 	default:
@@ -47,8 +49,12 @@ func (r *Request) Curl() string {
 		buf.WriteString(" --data-raw ")
 		buf.WriteString(ShellQuote(string(r.RawRequestBody)))
 	}
+	rawURL := r.HTTPRequest.URL.String()
+	if strings.ContainsAny(rawURL, "[]{}") {
+		buf.WriteString(" --globoff")
+	}
 	buf.WriteString(" ")
-	buf.WriteString(ShellQuote(r.HTTPRequest.URL.String()))
+	buf.WriteString(ShellQuote(rawURL))
 	return buf.String()
 }
 
@@ -57,7 +63,7 @@ func (r *Request) Curl() string {
 // It uses POSIX single quotes when the argument needs escaping.
 func ShellQuote(source string) string {
 	const specialChars = "\\'\"`${[|&;<>()*?! \t\n~}\r]"
-	if source != "" && source[0] != '#' && !strings.ContainsAny(source, specialChars) {
+	if source != "" && source[0] != '#' && source[0] != '=' && !strings.ContainsAny(source, specialChars) {
 		return source
 	}
 	return "'" + strings.ReplaceAll(source, "'", "'\\''") + "'"

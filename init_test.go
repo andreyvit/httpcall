@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"strconv"
 	"strings"
@@ -12,6 +13,22 @@ import (
 
 func TestURLConstruction(t *testing.T) {
 	const base = "https://example.com"
+	for _, tc := range []struct {
+		base, path, want string
+		params           map[string]string
+	}{
+		{"", "https://e.com/projects/g%2Fp/issues/{id}", "https://e.com/projects/g%2Fp/issues/7", map[string]string{"{id}": "7"}},
+		{"", "https://e.com/x?id={id}", "https://e.com/x?id=a%2Fb", map[string]string{"{id}": "a/b"}},
+		{"", "https://{shop}.e.com/x/{id}", "https://demo.e.com/x/a%2Fb", map[string]string{"{shop}": "demo", "{id}": "a/b"}},
+		{base, "/v1beta/models/{model}:generateContent", base + "/v1beta/models/m%2F1:generateContent", map[string]string{"{model}": "m/1"}},
+		{base, "/proxy/https://other", base + "/proxy/https://other", nil},
+	} {
+		r := Request{Method: "GET", BaseURL: tc.base, Path: tc.path, PathParams: tc.params}
+		r.Init()
+		if got := r.HTTPRequest.URL.String(); got != tc.want {
+			t.Errorf("%s: got %s want %s", tc.path, got, tc.want)
+		}
+	}
 	for _, tc := range []struct {
 		base, path, override, want string
 		params                     map[string]string
@@ -99,7 +116,7 @@ func TestCloneIsolation(t *testing.T) {
 }
 
 func TestParallelClones(t *testing.T) {
-	req, _ := http.NewRequest("POST", "/x", strings.NewReader("body"))
+	req, _ := http.NewRequest("POST", "https://example.com/x", strings.NewReader("body"))
 	r := &Request{HTTPRequest: req}
 	r.Init()
 	if r.IsIdempotent() {
@@ -110,6 +127,12 @@ func TestParallelClones(t *testing.T) {
 			t.Parallel()
 			c := r.Clone()
 			c.SetHeader("X", t.Name())
+			c.Started = func(r *Request) {
+				dump, err := httputil.DumpRequestOut(r.HTTPRequest, true)
+				if err != nil || !strings.HasSuffix(string(dump), "body") {
+					t.Fatalf("dump %q: %v", dump, err)
+				}
+			}
 			c.HTTPClient = &http.Client{Transport: rtFunc(func(q *http.Request) (*http.Response, error) {
 				defer q.Body.Close()
 				b, err := io.ReadAll(q.Body)
@@ -122,5 +145,23 @@ func TestParallelClones(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestSuppliedHeaderAliases(t *testing.T) {
+	for _, key := range []string{"Authorization", "authorization"} {
+		h := http.Header{key: {"explicit"}, "x-test": {"lower"}, "X-Test": {"canonical"}}
+		req := &http.Request{Header: h}
+		r := Request{HTTPRequest: req, Headers: h, BasicAuth: BasicAuth{Username: "auto"}}
+		r.Init()
+		h["X-Test"][0] = "changed"
+		if len(req.Header) != 2 || req.Header.Get("Authorization") != "explicit" || req.Header.Get("X-Test") != "canonical" {
+			t.Fatal(req.Header)
+		}
+	}
+	req := &http.Request{Header: http.Header{"x-test": {"value"}}}
+	(&Request{HTTPRequest: req}).Init()
+	if req.Header.Get("X-Test") != "value" {
+		t.Fatal(req.Header)
 	}
 }

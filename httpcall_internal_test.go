@@ -545,7 +545,6 @@ func TestRequest_StatusCode(t *testing.T) {
 func TestRequest_Do_DefaultRetryDelayAndOverrideRetryDelay(t *testing.T) {
 	var calls int
 	r := &Request{
-
 		CallID:      "Delay",
 		Method:      http.MethodGet,
 		Path:        "https://example.com",

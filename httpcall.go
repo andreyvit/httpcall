@@ -27,6 +27,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -85,7 +86,7 @@ type Request struct {
 	BaseURL string
 
 	// Path is either a URL path (when used with BaseURL) or an absolute URL
-	// when it contains "://".
+	// when it contains "://" and does not start with "/".
 	Path string
 
 	// PathParams replaces literal keys in Path in one pass, longest match
@@ -221,6 +222,7 @@ type Request struct {
 	// Started is called at the beginning of each attempt, after ShouldStart.
 	// Both hooks can inspect the previous attempt's Error and HTTPResponse.
 	// Header and HTTPRequest context changes apply to the upcoming send.
+	// When replacing HTTPRequest.Body, also update GetBody for retries.
 	Started func(r *Request)
 
 	// ValidateOutput runs after a successful (2xx) response is parsed. If it
@@ -265,7 +267,7 @@ type Request struct {
 	Duration time.Duration
 
 	initDone     bool
-	bodyConsumed bool
+	consumedBody io.ReadCloser
 }
 
 // BasicAuth holds credentials for HTTP Basic authentication.
@@ -297,20 +299,30 @@ func (r *Request) Clone() *Request {
 			result.Headers = result.HTTPRequest.Header
 		}
 		if hasBody(result.HTTPRequest) {
-			result.bodyConsumed = true
+			result.consumedBody = result.HTTPRequest.Body
+			if result.HTTPRequest.GetBody != nil {
+				if body, err := result.HTTPRequest.GetBody(); err == nil {
+					result.HTTPRequest.Body = body
+					result.consumedBody = nil
+				}
+			}
 		}
 	}
 	return result
 }
 
 // IsIdempotent reports whether the HTTP method is considered idempotent by this
-// package (GET or HEAD). It does not initialize the request.
+// package (GET or HEAD). An empty HTTPRequest.Method means GET.
+// This check does not initialize the request.
 //
 // This could be used by outer layers to disallow mutations in read-only mode.
 func (r *Request) IsIdempotent() bool {
 	method := r.Method
-	if r.HTTPRequest != nil && r.HTTPRequest.Method != "" {
+	if r.HTTPRequest != nil {
 		method = r.HTTPRequest.Method
+		if method == "" {
+			return true
+		}
 	}
 	return method == http.MethodGet || method == http.MethodHead
 }
@@ -494,7 +506,6 @@ func (r *Request) prepare() error {
 		if err != nil {
 			return err
 		}
-		r.bodyConsumed = true
 		if body != nil && r.RequestBodyContentType != "" {
 			r.HTTPRequest.Header.Set("Content-Type", r.RequestBodyContentType)
 		}
@@ -510,22 +521,26 @@ func (r *Request) prepare() error {
 		if r.Path == "" && r.HTTPRequest.URL != nil {
 			r.Path = r.HTTPRequest.URL.Path
 		}
-		if r.HTTPRequest.Header == nil {
-			r.HTTPRequest.Header = make(http.Header)
-		}
+		headers := make(http.Header, len(r.HTTPRequest.Header))
+		copyHeaders(headers, r.HTTPRequest.Header)
+		r.HTTPRequest.Header = headers
 	}
 	if r.BasicAuth != (BasicAuth{}) {
 		r.HTTPRequest.SetBasicAuth(r.BasicAuth.Username, r.BasicAuth.Password)
 	}
-	for k, v := range r.Headers {
-		key := http.CanonicalHeaderKey(k)
-		if _, ok := r.Headers[key]; ok && k != key {
-			continue
-		}
-		r.HTTPRequest.Header[key] = slices.Clone(v)
-	}
+	copyHeaders(r.HTTPRequest.Header, r.Headers)
 	r.Headers = r.HTTPRequest.Header
 	return nil
+}
+
+func copyHeaders(dst, src http.Header) {
+	for k, v := range src {
+		key := http.CanonicalHeaderKey(k)
+		if _, ok := src[key]; ok && k != key {
+			continue
+		}
+		dst[key] = slices.Clone(v)
+	}
 }
 
 // Do executes the HTTP request with optional retries.
@@ -601,10 +616,10 @@ func (r *Request) Do() error {
 		if r.Error != nil && r.Failed != nil {
 			r.Failed(r)
 		}
-		if r.Error == nil || !r.Error.IsRetriable || r.retryCanceled() || r.Attempts >= r.MaxAttempts {
+		if r.Error == nil || !r.Error.IsRetriable || r.Attempts >= r.MaxAttempts || r.retryCanceled() {
 			break
 		}
-		if r.bodyConsumed && hasBody(r.HTTPRequest) && r.HTTPRequest.GetBody == nil {
+		if hasBody(r.HTTPRequest) && r.bodyWasConsumed() && r.HTTPRequest.GetBody == nil {
 			break
 		}
 
@@ -648,6 +663,12 @@ func (r *Request) retryCanceled() bool {
 	return true
 }
 
+func (r *Request) bodyWasConsumed() bool {
+	// A custom reader can contain a slice. Conservatively require replay
+	// when its identity cannot be compared.
+	return r.consumedBody != nil && (!reflect.ValueOf(r.HTTPRequest.Body).Comparable() || r.HTTPRequest.Body == r.consumedBody)
+}
+
 func hasBody(req *http.Request) bool {
 	return req.Body != nil && req.Body != http.NoBody
 }
@@ -673,17 +694,17 @@ func (r *Request) doOnce() *Error {
 	req := r.HTTPRequest.Clone(r.HTTPRequest.Context())
 	r.clearResponse()
 	if hasBody(req) {
-		if r.bodyConsumed {
+		if r.bodyWasConsumed() {
 			if req.GetBody == nil {
 				return &Error{CallID: r.CallID, Message: "cannot replay request body without GetBody"}
 			}
 			body, err := req.GetBody()
 			if err != nil {
-				return &Error{CallID: r.CallID, Cause: err}
+				return &Error{CallID: r.CallID, Cause: sanitizeURLError(err)}
 			}
 			req.Body = body
 		}
-		r.bodyConsumed = true
+		r.consumedBody = r.HTTPRequest.Body
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -791,10 +812,13 @@ func (r *Request) buildURL() (*url.URL, error) {
 	if r.BaseURL == "" && r.Path == "" {
 		panic("BaseURL and/or Path must be specified (or HTTPRequest)")
 	}
-	standalone := strings.Contains(r.Path, "://") || r.BaseURL == ""
+	standalone := (!strings.HasPrefix(r.Path, "/") && strings.Contains(r.Path, "://")) || r.BaseURL == ""
 	base := r.BaseURL
 	if standalone {
 		base = r.Path
+		if override == "" && len(r.PathParams) > 0 {
+			base = strings.NewReplacer(pathReplacements(r.PathParams)...).Replace(base)
+		}
 	}
 	u, err := url.Parse(base)
 	if err != nil {
@@ -815,15 +839,8 @@ func (r *Request) buildURL() (*url.URL, error) {
 		if strings.Contains(override, "?") {
 			u.RawQuery, u.ForceQuery = v.RawQuery, v.ForceQuery
 		}
-	} else if len(r.PathParams) > 0 {
-		path := r.Path
-		if standalone {
-			path = u.Path
-		}
-		raw := expandPath(path, r.PathParams)
-		if !standalone {
-			raw = joinURLPath(u.EscapedPath(), raw)
-		}
+	} else if !standalone && len(r.PathParams) > 0 {
+		raw := joinURLPath(u.EscapedPath(), expandPath(r.Path, r.PathParams))
 		u.RawPath = raw
 		u.Path, err = url.PathUnescape(raw)
 		if err != nil {
@@ -835,9 +852,7 @@ func (r *Request) buildURL() (*url.URL, error) {
 	return u, nil
 }
 
-// Escape literals and substitute parameters in one pass. Neither escaped
-// bytes nor parameter values should be interpreted as more placeholders.
-func expandPath(path string, params map[string]string) string {
+func pathReplacements(params map[string]string) []string {
 	keys := make([]string, 0, len(params))
 	for k := range params {
 		if k != "" {
@@ -849,6 +864,13 @@ func expandPath(path string, params map[string]string) string {
 	for _, k := range keys {
 		pairs = append(pairs, k, url.PathEscape(params[k]))
 	}
+	return pairs
+}
+
+// Escape literals and substitute parameters in one pass. Neither escaped
+// bytes nor parameter values should be interpreted as more placeholders.
+func expandPath(path string, params map[string]string) string {
+	pairs := pathReplacements(params)
 	var seen [256]bool
 	for i := 0; i < len(path); i++ {
 		b := path[i]
@@ -857,7 +879,7 @@ func expandPath(path string, params map[string]string) string {
 		}
 		seen[b] = true
 		literal := path[i : i+1]
-		if escaped := (&url.URL{Path: literal}).EscapedPath(); escaped != literal {
+		if escaped := (&url.URL{Path: "/" + literal}).EscapedPath()[1:]; escaped != literal {
 			pairs = append(pairs, literal, escaped)
 		}
 	}
@@ -912,22 +934,47 @@ func (l *limitedReader) Read(p []byte) (n int, err error) {
 	return
 }
 
-// Work on the raw string because the URL itself may have failed to parse.
+// Keep the original cause available to errors.Is without printing details
+// echoed by net/url or net/http from malformed URLs.
+type redactedCause struct {
+	message string
+	cause   error
+}
+
+func (e redactedCause) Error() string { return e.message }
+func (e redactedCause) Unwrap() error { return e.cause }
+
 func sanitizeURLError(err error) error {
-	ue, ok := err.(*url.Error)
-	if !ok {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
 		return err
 	}
 	clean := *ue
-	raw, _, _ := strings.Cut(ue.URL, "?")
-	if i := strings.Index(raw, "//"); i >= 0 {
-		authority, _, _ := strings.Cut(raw[i+2:], "/")
-		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
-			raw = raw[:i+2] + raw[i+2+at+1:]
+	raw := ue.URL
+	if i := strings.IndexAny(raw, "?#"); i >= 0 {
+		raw = raw[:i]
+	}
+	start := 0
+	if i := strings.Index(raw, "//"); i == 0 || (i > 0 && raw[i-1] == ':') {
+		start = i + 2
+	}
+	authority, _, _ := strings.Cut(raw[start:], "/")
+	if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+		raw = raw[:start] + raw[start+at+1:]
+	} else if strings.Contains(ue.URL, "@") {
+		// Malformed passwords can contain unescaped /, ? or #.
+		if _, parseErr := url.Parse(ue.URL); parseErr != nil || strings.Contains(authority, ":") {
+			raw = raw[:start] + "[redacted]"
 		}
 	}
 	clean.URL = raw
-	if _, ok := ue.Err.(*url.Error); ok {
+	switch {
+	case strings.Contains(ue.Err.Error(), "failed to parse Location header"):
+		clean.Err = redactedCause{"failed to parse Location header", ue.Err}
+	case strings.Contains(ue.Err.Error(), "invalid port"):
+		clean.URL = raw[:start] + "[redacted]"
+		clean.Err = redactedCause{"invalid port", ue.Err}
+	default:
 		clean.Err = sanitizeURLError(ue.Err)
 	}
 	return &clean

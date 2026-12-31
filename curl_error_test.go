@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -250,5 +251,69 @@ func TestCurlMethodAndRawForm(t *testing.T) {
 	post := Request{Method: "M!", Path: "https://example.com", Input: url.Values{"a": {"b"}}, RawRequestBody: []byte("@file")}
 	if got := post.Curl(); got != "curl -i -X 'M!' --data-raw @file https://example.com" {
 		t.Fatal(got)
+	}
+}
+
+func TestCurlSpecialCases(t *testing.T) {
+	r := Request{Method: "$(echo hi)", Path: "/x"}
+	if got := r.Curl(); !strings.HasPrefix(got, "# curl unavailable: '\"") || !strings.Contains(got, "$(echo hi)") || !strings.HasSuffix(got, "\"'") || strings.Contains(got, "\n") {
+		t.Fatal(got)
+	}
+	r = Request{HTTPRequest: &http.Request{}}
+	if got := r.Curl(); got != `# curl unavailable: '"missing request URL"'` {
+		t.Fatal(got)
+	}
+	r.HTTPRequest.URL, _ = url.Parse("https://example.com/?cursor=[1-2]")
+	if got := r.Curl(); got != "curl -i --globoff 'https://example.com/?cursor=[1-2]'" || !r.IsIdempotent() || (&Request{}).IsIdempotent() {
+		t.Fatal(got)
+	}
+	if got := ShellQuote("=ls"); got != "'=ls'" {
+		t.Fatal(got)
+	}
+}
+
+func TestMalformedURLRedaction(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "https://example.com/%zz?token=secret")
+		w.WriteHeader(302)
+	}))
+	defer srv.Close()
+	for _, r := range []*Request{
+		{Method: "GET", Path: srv.URL},
+		{Method: "GET", Path: "https://user:SEC/SECRET@example.com/x"},
+		{Method: "GET", Path: "https://user:SEC?SECRET@example.com/x"},
+		{Method: "GET", Path: "https://user:SEC#SECRET@example.com/x"},
+		{Method: "GET", BaseURL: "user:SECRET@example.com"},
+	} {
+		err := r.Do()
+		var ue *url.Error
+		if !errors.As(err, &ue) || strings.Contains(strings.ToUpper(err.Error()+r.Error.ShortError()), "SEC") {
+			t.Fatalf("%s: %v", r.Path, err)
+		}
+	}
+	cause := errors.New("offline")
+	req, _ := http.NewRequest("POST", "/x", strings.NewReader("a"))
+	req.GetBody = func() (io.ReadCloser, error) {
+		return nil, &url.Error{Op: "read", URL: "https://example.com/a//b@c?token=secret#secret", Err: cause}
+	}
+	r := retryRequest(func(q *http.Request) (*http.Response, error) {
+		q.Body.Close()
+		return &http.Response{StatusCode: 500}, nil
+	})
+	r.HTTPRequest = req
+	err := r.Do()
+	var ue *url.Error
+	if !errors.As(err, &ue) || ue.URL != "https://example.com/a//b@c" || !errors.Is(err, cause) || strings.Contains(err.Error()+r.Error.ShortError(), "secret") {
+		t.Fatal(err)
+	}
+}
+
+func TestNestedURLRedaction(t *testing.T) {
+	cause := errors.New("offline")
+	inner := &url.Error{Op: "Get", URL: "https://user:secret@example.com/x?token=secret", Err: cause}
+	outer := &url.Error{Op: "Get", URL: "https://example.com/#secret", Err: fmt.Errorf("redirect %w", inner)}
+	err := sanitizeURLError(outer)
+	if strings.Contains(err.Error(), "secret") || !errors.Is(err, cause) {
+		t.Fatal(err)
 	}
 }

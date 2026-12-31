@@ -153,7 +153,7 @@ r := &httpcall.Request{
 // -> https://api.example.com/api/v1/widgets?limit=100
 ```
 
-If `Path` contains `://`, it is treated as a full URL and `BaseURL` is ignored. Non-empty `QueryParams` replace any existing query string.
+If `Path` contains `://` and does not start with `/`, it is treated as a full URL and `BaseURL` is ignored. Non-empty `QueryParams` replace any existing query string.
 
 Use `PathParams` to substitute values in the path with proper escaping:
 
@@ -428,7 +428,7 @@ if err := r.Do(); err != nil {
 }
 ```
 
-For URL parsing and transport failures, httpcall removes userinfo and query strings from the `*url.Error.URL` field. Paths, response bodies and custom errors can still contain sensitive data.
+For URL parsing and transport failures, httpcall removes userinfo, query strings and fragments from the `*url.Error.URL` field. Paths, response bodies and custom errors can still contain sensitive data.
 
 Be mindful of secrets: if responses can contain credentials/PII, you may want to set `e.PrintResponseBody = false` in `ParseErrorResponse` or `Failed`.
 
@@ -446,7 +446,7 @@ if errors.Is(err, InvalidEmailCategory) {
 
 `Finished` runs once if at least one attempt passed `ShouldStart`. Initialization failure or a first-attempt veto leaves `Attempts` at zero and skips `Finished`. A veto on retry sets `r.Error` and runs `Finished` with the count of prior attempts. `Duration` measures the last attempt.
 
-On retries, `ShouldStart` and `Started` can inspect the previous error and response. Use `Started` to refresh headers or attach tracing to `r.HTTPRequest` before each send.
+On retries, `ShouldStart` and `Started` can inspect the previous error and response. Use `Started` to refresh headers or attach tracing to `r.HTTPRequest` before each send. If you replace `HTTPRequest.Body`, update `GetBody` too so retries replay the new body.
 
 ```go
 r.OnFinished(func(r *httpcall.Request) {
@@ -539,4 +539,4 @@ The default limit is 100 MiB. Exactly `MaxResponseLength` bytes are allowed. A n
 
 ## License
 
-Copyright 2025–2026, Andrey Tarantsov. Published under the terms of the [MIT license](LICENSE).
+Copyright 2023–2026, Andrey Tarantsov. Published under the terms of the [MIT license](LICENSE).

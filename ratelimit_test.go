@@ -446,3 +446,15 @@ func TestRateLimitRetry(t *testing.T) {
 		t.Fatalf("calls=%d delay=%v err=%v", calls, r.LastRetryDelay, err)
 	}
 }
+
+func TestServerErrorRemainingZero(t *testing.T) {
+	resp := rateLimitResponse(503, "", "")
+	r := &Request{HTTPResponse: resp}
+	if got := ComputeDefaultRateLimitDelay(r); got != 0 {
+		t.Fatal(got)
+	}
+	resp.Header.Set("RateLimit-Remaining", "0")
+	if got := ComputeDefaultRateLimitDelay(r); got != DefaultRateLimitFallbackDelay {
+		t.Fatal(got)
+	}
+}

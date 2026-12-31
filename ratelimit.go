@@ -56,10 +56,9 @@ func NoRateLimitDelay(_ *Request) time.Duration {
 //
 //   - HTTP 429 (Too Many Requests)
 //   - X-Ratelimit-Remaining / RateLimit-Remaining == 0
-//   - Retry-After (seconds or HTTP date)
-//   - X-Ratelimit-Reset (unix seconds, unix milliseconds, or delta seconds)
-//   - X-Ratelimit-Reset-After (delta seconds)
-//   - RateLimit-Remaining / RateLimit-Reset (IETF draft; treated as remaining==0 and delta seconds)
+//   - Retry-After (seconds or HTTP date), including on any HTTP 5xx
+//   - X-Ratelimit-Reset / RateLimit-Reset (Unix seconds, Unix milliseconds, or delta seconds)
+//   - X-Ratelimit-Reset-After (delta seconds, including fractions)
 //
 // The returned delay is at least Request.MinRateLimitDelay (or
 // DefaultMinRateLimitDelay if unset) and includes Request.RateLimitExtraBuffer
@@ -68,7 +67,7 @@ func NoRateLimitDelay(_ *Request) time.Duration {
 // returned delay falls back to Request.RateLimitFallbackDelay (or
 // DefaultRateLimitFallbackDelay if unset).
 //
-// If the response is not considered rate-limited, the result is 0.
+// Without a rate-limit signal or a valid Retry-After on 5xx, the result is 0.
 func ComputeDefaultRateLimitDelay(r *Request) time.Duration {
 	resp := r.HTTPResponse
 	if resp == nil {

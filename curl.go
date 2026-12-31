@@ -7,16 +7,11 @@ import (
 	"strings"
 )
 
-// Curl returns a runnable `curl` command that mirrors this request.
-//
-// This is primarily meant for logging/debugging production issues.
-//
-// Includes request method, headers, body and URL. Uses ShellQuote for safe
-// shell escaping.Headers are emitted in a stable (sorted) order to make logs
-// diffable.
-//
-// Curl calls Init(), so it reflects the prepared HTTPRequest (including any
-// marshaled body).
+// Curl prepares the request and returns a curl command for debugging.
+// The command exposes credentials in the URL, sorted headers and body.
+// It uses --data-raw for non-empty RawRequestBody and does not read a
+// caller-supplied HTTPRequest.Body. Shell arguments cannot represent NUL.
+// Runtime preparation errors produce a shell comment.
 func (r *Request) Curl() string {
 	if err := r.init(); err != nil {
 		return fmt.Sprintf("# curl unavailable: %q", err.Error())

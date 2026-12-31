@@ -44,13 +44,13 @@ type Error struct {
 	CallID string
 
 	// IsNetwork is true for errors that occurred before a valid HTTP response was
-	// received (DNS, timeouts, connection resets, etc), and for some parsing
+	// received (DNS, timeouts, interrupted reads, etc), and for some parsing
 	// failures that heuristically look like "we didn't get the expected API
 	// response at all".
 	IsNetwork bool
 
 	// IsRetriable controls retry behavior in Do().
-	// It is set by httpcall (network errors and HTTP 5xx) but can be overridden
+	// It is set by httpcall (see Request.Do) but can be overridden
 	// by hooks.
 	IsRetriable bool
 
@@ -87,7 +87,8 @@ type Error struct {
 	PrintResponseBody bool
 
 	// Cause is the underlying error (network failure, JSON parsing error, a
-	// validation error, etc).
+	// validation error, etc). URL errors from request setup and transport
+	// omit userinfo and query strings from their URL field.
 	Cause error
 
 	category1      *ErrorCategory

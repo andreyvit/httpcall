@@ -39,8 +39,8 @@ import (
 // It exists as a safety net: most API calls should not download huge payloads.
 // Override per call via Request.MaxResponseLength.
 //
-// The current value is 100 MB, but it can be adjusted in later versions. If you
-// rely on accepting huge respones, set an explicit value.
+// The current value is 100 MiB, but it can be adjusted in later versions. If you
+// rely on accepting huge responses, set an explicit value.
 const DefaultMaxResponseLength int64 = 100 * 1024 * 1024
 
 // DefaultRetryDelay is the delay between automatic retries when neither
@@ -71,7 +71,7 @@ var ErrResponseTooLong = errors.New("response too long")
 // clone before calling Do().
 type Request struct {
 	// Context is used for request cancellation and for sleeps between retries.
-	// If nil, context.Background() is used.
+	// If nil, it defaults to HTTPRequest.Context() or context.Background().
 	Context context.Context
 
 	// CallID is an optional human-friendly identifier used in errors/logging.
@@ -88,22 +88,17 @@ type Request struct {
 	// when it contains "://".
 	Path string
 
-	// PathParams provides placeholder substitutions in Path. Each key is
-	// replaced with the URL-path-escaped value via strings.ReplaceAll.
-	//
-	// This is intentionally "dumb" (no templating), but extremely effective in
-	// practice and helps avoid subtle double-encoding bugs.
+	// PathParams replaces literal keys in Path in one pass, longest match
+	// first. Values are path-escaped once, so "hello/world" becomes "hello%2Fworld".
 	PathParams map[string]string
 
-	// QueryParams are encoded and appended to the final URL.
+	// Non-empty QueryParams replace the URL query.
 	QueryParams url.Values
 
-	// FullURLOverride is for APIs using REST-style links.
-	//
-	// If it contains "://", it is treated as an absolute URL and overrides
-	// BaseURL, Path and QueryParams entirely.
-	//
-	// Otherwise it must start with "/" and replaces only the URL path.
+	// FullURLOverride accepts an absolute URL or a path starting with a single
+	// slash. An absolute URL replaces the entire URL. A path keeps the original
+	// query unless it contains "?", in which case it supplies the new query.
+	// Both forms ignore PathParams.
 	FullURLOverride string
 
 	// Input is marshaled into the request body unless RawRequestBody is
@@ -124,7 +119,8 @@ type Request struct {
 	RequestBodyContentType string
 
 	// Headers are applied to the request. They are copied into HTTPRequest and
-	// then r.Headers is set to the final request headers map.
+	// then r.Headers is set to the final request headers map. Explicit headers
+	// override BasicAuth and Content-Type. Canonical spelling wins collisions.
 	Headers http.Header
 
 	// BasicAuth sets the HTTP Basic Authorization header (unless overwritten by
@@ -132,13 +128,14 @@ type Request struct {
 	BasicAuth BasicAuth
 
 	// HTTPRequest can be provided to bypass URL/body construction. If provided,
-	// Method and Path are derived from it unless explicitly set.
+	// Method and Path are derived from it unless explicitly set. A non-empty
+	// body needs GetBody for retries, repeated Do calls and clones.
 	HTTPRequest *http.Request
 
 	// OutputPtr controls response parsing:
 	//
 	//   - nil: body is read but ignored on 2xx
-	//   - *[]byte: raw response body is copied as-is
+	//   - *[]byte: shares the RawResponseBody slice
 	//   - any other pointer: body is unmarshaled as JSON
 	OutputPtr any
 
@@ -148,7 +145,8 @@ type Request struct {
 	MaxResponseLength int64
 
 	// HTTPClient is used to perform the request. If nil, http.DefaultClient is
-	// used.
+	// used. No timeout is set by default. Set a context deadline for the
+	// whole call or a client timeout per attempt.
 	HTTPClient *http.Client
 
 	// MaxAttempts controls retry behavior. 1 or 0 means "no retries".
@@ -221,6 +219,8 @@ type Request struct {
 	ShouldStart func(r *Request) error
 
 	// Started is called at the beginning of each attempt, after ShouldStart.
+	// Both hooks can inspect the previous attempt's Error and HTTPResponse.
+	// Header and HTTPRequest context changes apply to the upcoming send.
 	Started func(r *Request)
 
 	// ValidateOutput runs after a successful (2xx) response is parsed. If it
@@ -228,7 +228,7 @@ type Request struct {
 	ValidateOutput func() error
 
 	// ParseResponse overrides response parsing for 2xx responses. It can
-	// populate OutputPtr (or ignore it) as it likes.
+	// populate OutputPtr (or ignore it). It runs even for empty bodies and 204.
 	ParseResponse func(r *Request) error
 
 	// ParseErrorResponse can inspect/transform Error for non-2xx responses. It
@@ -239,7 +239,8 @@ type Request struct {
 	// logic.
 	Failed func(r *Request)
 
-	// Finished is called once after all attempts (success or final failure).
+	// Finished runs once if any attempt passed ShouldStart. If ShouldStart
+	// rejects a retry, Attempts counts only the attempts that started.
 	Finished func(r *Request)
 
 	// UserObject and UserData are reserved for callers/frameworks to attach
@@ -276,11 +277,10 @@ type BasicAuth struct {
 	Password string
 }
 
-// Clone makes a shallow copy of the request and clones Headers/QueryParams
-// maps.
-//
-// This is primarily meant for "template request" patterns where some parts are
-// shared and then specialized per call.
+// Clone copies the request, including independent header and query slices,
+// PathParams, UserData map and HTTPRequest. It shares Input, OutputPtr,
+// body bytes and values inside UserData. Give parallel calls separate output
+// pointers. Clone before initialization to change URL or body settings.
 func (r *Request) Clone() *Request {
 	result := new(Request)
 	*result = *r
@@ -304,7 +304,7 @@ func (r *Request) Clone() *Request {
 }
 
 // IsIdempotent reports whether the HTTP method is considered idempotent by this
-// package (GET or HEAD).
+// package (GET or HEAD). It does not initialize the request.
 //
 // This could be used by outer layers to disallow mutations in read-only mode.
 func (r *Request) IsIdempotent() bool {
@@ -432,18 +432,10 @@ func (r *Request) OnValidate(f func() error) {
 
 // Init prepares the request for execution.
 //
-// It is automatically called by Do(), Curl(), and IsIdempotent().
-//
-// Init is idempotent: subsequent calls are no-ops. That also means that if you
-// modify request fields after Init has run, the changes will not be reflected
-// in the prepared HTTPRequest or request body.
-//
-// Panics:
-//
-//   - if neither HTTPRequest nor Method is set
-//   - if neither HTTPRequest nor (BaseURL/Path) is set
-//   - if Method is GET/HEAD and a body is specified
-//   - if FullURLOverride is a relative path not starting with "/"
+// Init freezes URL and body settings. Subsequent calls do nothing.
+// Init panics on preparation errors. Do returns runtime errors as *Error,
+// and Curl returns a shell comment. All three panic on missing method or
+// URL configuration, or when building a GET or HEAD with a body.
 func (r *Request) Init() {
 	if err := r.init(); err != nil {
 		panic(err)
@@ -542,9 +534,14 @@ func (r *Request) prepare() error {
 //
 // By default, httpcall marks these as retriable:
 //
-//   - network errors (no response received)
+//   - network errors, including interrupted response reads
 //   - HTTP 5xx responses
 //   - HTTP 429 (Too Many Requests)
+//   - GET/HEAD default JSON parsing failures that look like non-JSON responses
+//
+// A retry can repeat side effects, including POSTs. Only enable retries when
+// duplicates are safe. Cancellation stops retries. A caller-supplied body
+// without GetBody stops retries and leaves the original failure intact.
 //
 // Delay selection:
 //

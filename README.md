@@ -4,7 +4,7 @@
 
 Go library for making typical non-streaming single-roundtrip HTTP API calls. Yes, really.
 
-Status: Code used in production for years. Rate limiting stuff is new, though.
+Requires Go 1.22 or newer. Uses only the standard library.
 
 
 ## Why?
@@ -39,7 +39,7 @@ Installation:
 go get github.com/andreyvit/httpcall@latest
 ```
 
-Requires Go 1.22 or newer. This complete example uses a local test server and a deadline covering all attempts:
+**There is no default timeout.** Set a context deadline to cover all attempts and retry sleeps. An `http.Client.Timeout` applies separately to each attempt. This complete example uses a local test server:
 
 ```go
 package main
@@ -153,7 +153,7 @@ r := &httpcall.Request{
 // -> https://api.example.com/api/v1/widgets?limit=100
 ```
 
-If `Path` contains `://`, it is treated as a full URL and `BaseURL` is ignored. If can still pass `QueryParams`.
+If `Path` contains `://`, it is treated as a full URL and `BaseURL` is ignored. Non-empty `QueryParams` replace any existing query string.
 
 Use `PathParams` to substitute values in the path with proper escaping:
 
@@ -166,14 +166,23 @@ r := &httpcall.Request{
 		"{id}": "hello/world",
 	},
 }
-// -> https://api.example.com/v1/widgets/hello%252Fworld
+// -> https://api.example.com/v1/widgets/hello%2Fworld
 ```
 
-Use `FullURLOverride` for REST-style links like `next`/`prev`:
+Keys match literally in one pass, longest first. Pass unescaped values. Earlier versions could send `hello%252Fworld` when joining paths. Check any workarounds for double encoding before upgrading.
 
-- If `FullURLOverride` contains `://`, it fully overrides the URL (`BaseURL`, `Path` and `QueryParams` are ignored).
-- Otherwise, it must start with `/` and replaces only the URL path (scheme/host are taken from `BaseURL`/`Path`, and `QueryParams` are preserved).
+Use `FullURLOverride` for pagination links. Both forms ignore `PathParams`.
 
+- A path starting with one slash replaces the path. `/next` keeps the existing query. `/next?cursor=2` replaces it, including any `QueryParams`. `/next?` clears it. Even `/next?cb=https://x` stays on the original host.
+- An absolute URL with a scheme and host replaces the entire URL. Check the destination before forwarding credentials. A link starting with `//` is rejected.
+
+`Do()` returns a `*httpcall.Error` on malformed URLs, invalid methods or JSON encoding failures. You can correct the request and try again. Explicit `Init()` panics on these errors. Missing required configuration and building GET or HEAD with a body are programmer errors and still panic.
+
+### Reusing requests
+
+Initialization freezes the URL and body. Clone a template before initialization to change them. `Clone()` copies the underlying HTTP request, headers, query values, path parameters and user data map. It shares body bytes, input, output pointers and objects inside user data. Give concurrent calls separate output pointers and keep shared input immutable.
+
+Explicit headers override automatic Basic auth and content type. Canonically spelled keys win if the same header appears with different capitalization.
 
 ### Input
 
@@ -224,7 +233,7 @@ r := &httpcall.Request{
 
 httpcall always reads the body into `r.RawResponseBody` (bounded by `MaxResponseLength`).
 
-A successful 2xx response is then parsed by `r.ParseResponse` if set, or via built-in logic if not. Built-in logic handles `OutputPtr` set to nil (ignored), `*[]byte` (stores raw bytes output), or a pointer to JSON-compatible data (unmarshals JSON).
+`ParseResponse` runs on every fully read 2xx response, including 204 and empty bodies. Otherwise, `OutputPtr: nil` ignores the body, `*[]byte` shares the `RawResponseBody` slice, and other pointers receive decoded JSON. An empty body fails JSON decoding.
 
 A failed (non-2xx) response is parsed by `r.ParseErrorResponse` if set.
 
@@ -334,8 +343,7 @@ Key properties:
 Example:
 
 ```go
-var InvalidEmailCategory = &httpcall.ErrorCategory{Name: "invalid_email"}
-
+// Use the same InvalidEmailCategory pointer as the parser above.
 err := r.Do()
 
 if errors.Is(err, InvalidEmailCategory) {
@@ -420,7 +428,7 @@ if err := r.Do(); err != nil {
 }
 ```
 
-`Curl()` includes request headers and body without redaction, including credentials. Keep it out of routine logs. Enable retries for POST or other side effects only when the API provides idempotency or duplicate execution is acceptable; use `MaxAttempts: 1` otherwise.
+For URL parsing and transport failures, httpcall removes userinfo and query strings from the `*url.Error.URL` field. Paths, response bodies and custom errors can still contain sensitive data.
 
 Be mindful of secrets: if responses can contain credentials/PII, you may want to set `e.PrintResponseBody = false` in `ParseErrorResponse` or `Failed`.
 
@@ -436,9 +444,9 @@ if errors.Is(err, InvalidEmailCategory) {
 
 #### Custom final logs via `OnFinished`
 
-`OnFinished` runs exactly once per `Do()` call and is often the cleanest place to emit
-logs because it has access to everything: status code, duration, curl, retry delay,
-and error response body.
+`Finished` runs once if at least one attempt passed `ShouldStart`. Initialization failure or a first-attempt veto leaves `Attempts` at zero and skips `Finished`. A veto on retry sets `r.Error` and runs `Finished` with the count of prior attempts. `Duration` measures the last attempt.
+
+On retries, `ShouldStart` and `Started` can inspect the previous error and response. Use `Started` to refresh headers or attach tracing to `r.HTTPRequest` before each send.
 
 ```go
 r.OnFinished(func(r *httpcall.Request) {
@@ -461,11 +469,13 @@ r.OnFinished(func(r *httpcall.Request) {
 
 Set `MaxAttempts` to more than 1 to enable automatic retries. Set `RetryDelay` to adjust the delay between retries, or use `OnFailed` hook for custom retry logic.
 
-`Do()` retries a failed request (`r.Error != nil`) if `r.Error.IsRetriable` is true (by default, this means network errors, HTTP 5xx and HTTP 429), and `r.Attempts < r.MaxAttempts`. By default, `IsRetriable` is set to true for network errors, HTTP 5xx on any HTTP method, and HTTP 429.
+**Retries can duplicate a POST.** HTTP 5xx, HTTP 429 and network failures, including a connection lost partway through the response body, can trigger retries on any method. The server may already have applied the change. Use an API-supported idempotency key or keep `MaxAttempts` at 1 when duplicates would be harmful.
 
-HTTP 5xx and HTTP 429 can trigger retries for any method, including POST. A failed response does not prove the server skipped the operation. Enable retries only when repeating the request is safe, such as with an API-supported idempotency key. Otherwise keep `MaxAttempts` at 1.
+`IsIdempotent()` checks for GET or HEAD without initializing the request. Only these methods retry default JSON decoding failures that look like a proxy response (empty or starting with something other than `{` or `[` after whitespace). A fully read 2xx response with invalid JSON does not automatically retry a POST or PATCH.
 
-You can adjust which requests are retried and the delays used by setting `r.Error.IsRetriable` in a `Failed` hook.
+Library-built requests replay the same body for retries and repeated `Do()` calls. With a caller-supplied `HTTPRequest`, the original body is sent once. Further sends and clones need `GetBody`. Without it, the retry loop returns the original failure, and a second `Do()` fails before sending.
+
+An explicit `Context` takes precedence over the supplied HTTP request's context. Cancellation stops retries, including during sleep. A per-attempt client timeout can still trigger a retry while the request context is active.
 
 Retry timeline:
 
@@ -484,7 +494,9 @@ Retry timeline:
 - status is HTTP 429, or
 - `RateLimit-Remaining` / `X-Ratelimit-Remaining` is present and equals `0`.
 
-`ComputeDefaultRateLimitDelay` uses `Retry-After` or `X-RateLimit-Reset*` headers when available, and returns `r.RateLimitFallbackDelay` (default `httpcall.DefaultRateLimitFallbackDelay` = 1m) for 429 requests with no usable reset information.
+A valid `Retry-After` (seconds or HTTP date) takes priority and also applies to any 5xx. A plain 5xx with no rate-limit signal gets the ordinary retry delay.
+
+For rate-limited responses, httpcall next checks `X-RateLimit-Reset-After`, `RateLimit-Reset` and `X-RateLimit-Reset` in order, skipping malformed values. All accept fractional seconds. The last two interpret values from 1 billion as Unix seconds and from 1 trillion as Unix milliseconds. Without usable timing information, the fallback is `RateLimitFallbackDelay` (default 1 minute).
 
 You can override all of that logic by replacing `r.ComputeRateLimitDelay` with your own function.
 
@@ -517,14 +529,14 @@ r.OnFailed(func(r *httpcall.Request) {
 
 ### Debugging with `curl`
 
-`r.Curl()` formats the request as a runnable curl command. It includes headers and request bodies without redaction. Use only for controlled debugging after checking for credentials and private data.
+`r.Curl()` formats the request as a runnable curl command. It uses `-I` for HEAD and `--data-raw` for non-empty `RawRequestBody`, including encoded forms. It does not read a caller-supplied request stream. Shell arguments cannot represent NUL bytes. Setup errors produce a shell comment. **The URL, headers and body can expose credentials.** Use only for controlled debugging after checking for credentials and private data.
 
 
 ### Response size limit
 
-Response body is limited to `MaxResponseLength` bytes (defaults to `httpcall.DefaultMaxResponseLength`). When exceeded, `Do()` fails with `httpcall.ErrResponseTooLong` (wrapped in an `*httpcall.Error`, of course).
+The default limit is 100 MiB. Exactly `MaxResponseLength` bytes are allowed. A negative limit disables the check. Excess data causes a non-retriable error matching `errors.Is(err, httpcall.ErrResponseTooLong)`. Read errors retain the status and partial body without printing the body by default.
 
 
 ## License
 
-Copyright 2023–2025, Andrey Tarantsov. Published under the terms of the [MIT license](LICENSE).
+Copyright 2025–2026, Andrey Tarantsov. Published under the terms of the [MIT license](LICENSE).

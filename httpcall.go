@@ -1,20 +1,3 @@
-// Package httpcall takes boilerplate out of typical non-streaming single-roundtrip HTTP API calls.
-//
-// This package is intentionally small and opinionated:
-//
-//   - One request → one response body (no streaming).
-//   - Automatic JSON request/response handling for the common case.
-//   - A safety response-size limit (to avoid accidentally downloading huge payloads).
-//   - Built-in retry loop (network errors + HTTP 5xx) with pluggable policy.
-//   - Rate-limit aware retry delays (HTTP 429 and common X-RateLimit-* headers).
-//
-// The key design feature is composable configuration.
-//
-// Instead of having every API client reinvent retries, logging, auth, rate
-// limiting, etc, you build a Request close to the call site and then let the
-// "outer environment" configure it by composing hooks with OnStarted/OnFailed/
-// OnFinished/OnShouldStart/OnValidate. This lets wrappers add behavior without
-// clobbering existing configuration.
 package httpcall
 
 import (
@@ -38,18 +21,18 @@ import (
 // response body.
 //
 // It exists as a safety net: most API calls should not download huge payloads.
-// Override per call via Request.MaxResponseLength.
+// Override per call via [Request.MaxResponseLength].
 //
 // The current value is 100 MiB, but it can be adjusted in later versions. If you
 // rely on accepting huge responses, set an explicit value.
 const DefaultMaxResponseLength int64 = 100 * 1024 * 1024
 
 // DefaultRetryDelay is the delay between automatic retries when neither
-// Error.RetryDelay nor Request.RetryDelay is set.
+// [Error.RetryDelay] nor [Request.RetryDelay] is set.
 const DefaultRetryDelay time.Duration = 500 * time.Millisecond
 
-// ErrResponseTooLong is returned (wrapped in *Error) when reading the response
-// body exceeds Request.MaxResponseLength / DefaultMaxResponseLength.
+// ErrResponseTooLong is returned (wrapped in *[Error]) when reading the response
+// body exceeds [Request.MaxResponseLength] or [DefaultMaxResponseLength].
 var ErrResponseTooLong = errors.New("response too long")
 
 // Request describes a single HTTP API call.
@@ -57,6 +40,7 @@ var ErrResponseTooLong = errors.New("response too long")
 // Typical usage:
 //
 //	r := &httpcall.Request{
+//		Context:     ctx,
 //		CallID:      "ListWidgets",
 //		Method:      http.MethodGet,
 //		BaseURL:     "https://api.example.com",
@@ -67,9 +51,9 @@ var ErrResponseTooLong = errors.New("response too long")
 //	configure(r)
 //	err := r.Do()
 //
-// Init() freezes derived state (it builds HTTPRequest and marshals Input).
-// If you want to reuse a request as a template, use Clone() and modify the
-// clone before calling Do().
+// [Request.Init] freezes derived state (it builds HTTPRequest and marshals
+// Input). To reuse a request as a template, call [Request.Clone] before
+// initialization and modify the clone before calling [Request.Do].
 type Request struct {
 	// Context is used for request cancellation and for sleeps between retries.
 	// If nil, it defaults to HTTPRequest.Context() or context.Background().
@@ -94,13 +78,13 @@ type Request struct {
 	// In a standalone URL's query string, values use url.QueryEscape instead.
 	PathParams map[string]string
 
-	// Non-empty QueryParams replace the URL query.
+	// QueryParams, when non-empty, replaces any existing URL query string.
 	QueryParams url.Values
 
 	// FullURLOverride accepts an absolute URL or a path starting with a single
-	// slash. An absolute URL replaces the entire URL. A path keeps the original
-	// query unless it contains "?", in which case it supplies the new query.
-	// Both forms ignore PathParams.
+	// slash (values starting with "//" are rejected). An absolute URL replaces
+	// the entire URL. A path keeps the original query unless it contains "?",
+	// in which case it supplies the new query. Both forms ignore PathParams.
 	FullURLOverride string
 
 	// Input is marshaled into the request body unless RawRequestBody is
@@ -142,8 +126,9 @@ type Request struct {
 	OutputPtr any
 
 	// MaxResponseLength limits response body size for this request. If 0,
-	// DefaultMaxResponseLength is used. If negative, response size is
-	// unlimited.
+	// [DefaultMaxResponseLength] is used. If negative, response size is
+	// unlimited. Exceeding the limit returns an *[Error] wrapping
+	// [ErrResponseTooLong].
 	MaxResponseLength int64
 
 	// HTTPClient is used to perform the request. If nil, http.DefaultClient is
@@ -151,11 +136,13 @@ type Request struct {
 	// whole call or a client timeout per attempt.
 	HTTPClient *http.Client
 
-	// MaxAttempts controls retry behavior. 1 or 0 means "no retries".
+	// MaxAttempts controls retry behavior. 1 or 0 means no retries. Values
+	// above 1 retry network errors, HTTP 5xx, and HTTP 429 on any method,
+	// including POST, PATCH, and PUT.
 	MaxAttempts int
 
-	// RetryDelay is used between retries when Error.RetryDelay is not set. If
-	// 0, DefaultRetryDelay is used.
+	// RetryDelay is used between retries when [Error.RetryDelay] is not set. If
+	// 0, [DefaultRetryDelay] is used.
 	RetryDelay time.Duration
 
 	// LastRetryDelay records the most recent delay actually used between
@@ -166,39 +153,38 @@ type Request struct {
 	// headers.
 	//
 	// This hook is intentionally NOT composable: setting it overrides all
-	// previous behavior. Set it to a no-op function that returns 0 to disable
-	// rate-limit delay handling entirely -- you can use [NoRateLimitDelay] as
-	// such a function.
+	// previous behavior. Set it to [NoRateLimitDelay] to disable rate-limit
+	// delay handling entirely.
 	//
-	// If nil, ComputeDefaultRateLimitDelay is used.
+	// If nil, [ComputeDefaultRateLimitDelay] is used.
 	ComputeRateLimitDelay func(r *Request) time.Duration
 
 	// MinRateLimitDelay controls the minimum delay returned by
-	// ComputeDefaultRateLimitDelay for rate-limited responses.
+	// [ComputeDefaultRateLimitDelay] for rate-limited responses.
 	//
-	// If zero, DefaultMinRateLimitDelay is used.
+	// If zero, [DefaultMinRateLimitDelay] is used.
 	MinRateLimitDelay time.Duration
 
 	// RateLimitExtraBuffer is added to header-derived delays returned by
-	// ComputeDefaultRateLimitDelay.
+	// [ComputeDefaultRateLimitDelay].
 	//
-	// This is a pragmatic clock-skew / timing buffer. Since 0 means "use the
-	// default" (DefaultRateLimitExtraBuffer), set this to 1ns to effectively
+	// This is a pragmatic clock-skew / timing buffer. Since 0 means use the
+	// default ([DefaultRateLimitExtraBuffer]), set this to 1ns to effectively
 	// disable the buffer.
 	RateLimitExtraBuffer time.Duration
 
-	// RateLimitFallbackDelay is used by ComputeDefaultRateLimitDelay when a
+	// RateLimitFallbackDelay is used by [ComputeDefaultRateLimitDelay] when a
 	// response appears to be rate-limited but doesn't provide a usable reset
 	// time via headers.
 	//
 	// Why not just use MinRateLimitDelay? MinRateLimitDelay is a *floor* for
 	// computed, i.e. server-provided delays. When the call is clearly
 	// rate-limited but the server doesn't provide a concrete retry time,
-	// blindly retrying after MinRateLimitDelay (often 1s) results in us
+	// blindly retrying after MinRateLimitDelay (often 1s) results in
 	// hammering the server in a tight loop. RateLimitFallbackDelay provides a
 	// conservative backoff for the "no usable headers" case.
 	//
-	// Since 0 means "use the default" (DefaultRateLimitFallbackDelay), set this
+	// Since 0 means use the default ([DefaultRateLimitFallbackDelay]), set this
 	// to 1ns to effectively disable the fallback (i.e. make it not exceed
 	// MinRateLimitDelay). Note that MinRateLimitDelay still applies as a floor.
 	RateLimitFallbackDelay time.Duration
@@ -210,14 +196,15 @@ type Request struct {
 
 	// MaxAllowedDelay is an upper bound for retry sleeps.
 	//
-	// If a computed delay exceeds this value, Do() returns the error without
-	// sleeping/retrying.
+	// If a computed delay exceeds this value, [Request.Do] returns the error
+	// without sleeping or retrying.
 	//
-	// If zero, DefaultMaxAllowedDelay is used.
+	// If zero, [DefaultMaxAllowedDelay] is used. A negative value disables the
+	// cap.
 	MaxAllowedDelay time.Duration
 
 	// ShouldStart is called right before each attempt. Returning an error
-	// aborts the call and Do returns an *Error wrapping it.
+	// aborts the call and [Request.Do] returns an *[Error] wrapping it.
 	ShouldStart func(r *Request) error
 
 	// Started is called at the beginning of each attempt, after ShouldStart.
@@ -246,22 +233,27 @@ type Request struct {
 	// rejects a retry, Attempts counts only the attempts that started.
 	Finished func(r *Request)
 
-	// UserObject and UserData are reserved for callers/frameworks to attach
-	// arbitrary data for logging/metrics/correlation, etc.
+	// UserObject holds an arbitrary caller- or framework-defined object for
+	// logging, metrics, or correlation.
 	UserObject any
-	UserData   map[string]any
 
-	// Attempts is the number of attempts performed by the most recent Do().
+	// UserData holds arbitrary caller- or framework-defined key/value data for
+	// logging, metrics, or correlation. [Request.Clone] clones the map shallowly.
+	UserData map[string]any
+
+	// Attempts is the number of attempts performed by the most recent [Request.Do].
 	Attempts int
 
-	// HTTPResponse is set after the HTTP round-trip succeeds.
+	// HTTPResponse is set after the HTTP round-trip succeeds. Its Body has
+	// already been read and closed by the time hooks and callers inspect it;
+	// read [Request.RawResponseBody] instead.
 	HTTPResponse *http.Response
 
 	// RawResponseBody is the raw body read from HTTPResponse.Body (bounded by
-	// MaxResponseLength).
+	// [Request.MaxResponseLength]).
 	RawResponseBody []byte
 
-	// Error is the last error produced by Do(), if any.
+	// Error is the last error produced by [Request.Do], if any.
 	Error *Error
 
 	// Duration measures the time spent inside a single attempt.
@@ -344,10 +336,11 @@ func (r *Request) SetHeader(key, value string) {
 	r.Headers.Set(key, value)
 }
 
-// OnShouldStart composes a new ShouldStart hook on top of the existing one.
+// OnShouldStart composes a new [Request.ShouldStart] hook on top of the
+// existing one.
 //
-// Order: The previous hook runs first; if it returns an error, the new hook is
-// not run.
+// Order: FIFO. The previous hook runs first; if it returns an error, the new
+// hook is not run.
 func (r *Request) OnShouldStart(f func(r *Request) error) {
 	if f == nil {
 		return
@@ -364,9 +357,9 @@ func (r *Request) OnShouldStart(f func(r *Request) error) {
 	}
 }
 
-// OnStarted composes a new Started hook on top of the existing one.
+// OnStarted composes a new [Request.Started] hook on top of the existing one.
 //
-// Order: The previous hook runs first, then the new hook.
+// Order: FIFO. The previous hook runs first, then the new hook.
 func (r *Request) OnStarted(f func(r *Request)) {
 	if f == nil {
 		return
@@ -381,13 +374,14 @@ func (r *Request) OnStarted(f func(r *Request)) {
 	}
 }
 
-// OnFailed composes a new Failed hook on top of the existing one.
+// OnFailed composes a new [Request.Failed] hook on top of the existing one.
 //
-// Order: The new hook runs first, then the previous hook.
+// Order: LIFO. The new hook runs first, then the previous hook.
 //
-// This order is useful when the "inner" call site wants to run logic before a
-// broader framework handler runs (for example, to modify Error.IsRetriable or
-// to wrap the error cause).
+// With the standard build-then-configure pattern (the call site configures the
+// request first and outer/framework helpers configure it afterward), outer hooks
+// run first and call-site hooks run last, giving the call site the final word
+// on [Error.IsRetriable], [Error.RetryDelay], or error wrapping.
 func (r *Request) OnFailed(f func(r *Request)) {
 	if f == nil {
 		return
@@ -402,9 +396,9 @@ func (r *Request) OnFailed(f func(r *Request)) {
 	}
 }
 
-// OnFinished composes a new Finished hook on top of the existing one.
+// OnFinished composes a new [Request.Finished] hook on top of the existing one.
 //
-// Order: The new hook runs first, then the previous hook.
+// Order: LIFO. The new hook runs first, then the previous hook.
 func (r *Request) OnFinished(f func(r *Request)) {
 	if f == nil {
 		return
@@ -419,10 +413,11 @@ func (r *Request) OnFinished(f func(r *Request)) {
 	}
 }
 
-// OnValidate composes a new ValidateOutput hook on top of the existing one.
+// OnValidate composes a new [Request.ValidateOutput] hook on top of the
+// existing one.
 //
-// Order: The previous hook runs first; if it returns an error, the new hook is
-// not run.
+// Order: FIFO. The previous hook runs first; if it returns an error, the new
+// hook is not run.
 func (r *Request) OnValidate(f func() error) {
 	if f == nil {
 		return
@@ -442,9 +437,10 @@ func (r *Request) OnValidate(f func() error) {
 // Init prepares the request for execution.
 //
 // Init freezes URL and body settings. Subsequent calls do nothing.
-// Init panics on preparation errors. Do returns runtime errors as *Error,
-// and Curl returns a shell comment. All three panic on missing method or
-// URL configuration, or when building a GET or HEAD with a body.
+// Init panics on preparation errors. [Request.Do] returns runtime errors as
+// *[Error], and [Request.Curl] returns a shell comment. All three panic on
+// missing method or URL configuration, or when building a GET or HEAD with a
+// body.
 func (r *Request) Init() {
 	if err := r.init(); err != nil {
 		panic(err)
@@ -542,7 +538,7 @@ func copyHeaders(dst, src http.Header) {
 
 // Do executes the HTTP request with optional retries.
 //
-// Retries happen only when Error.IsRetriable is true and Attempts < MaxAttempts.
+// Retries happen only when [Error.IsRetriable] is true and Attempts < MaxAttempts.
 //
 // By default, httpcall marks these as retriable:
 //
@@ -557,16 +553,16 @@ func copyHeaders(dst, src http.Header) {
 //
 // Delay selection:
 //
-//  1. Error.RetryDelay (if already set)
-//  2. RateLimitDelay (computed from response headers; see ComputeRateLimitDelay)
-//  3. Request.RetryDelay
-//  4. DefaultRetryDelay
+//  1. [Error.RetryDelay] (if already set)
+//  2. [Request.RateLimitDelay] (computed from response headers; see [Request.ComputeRateLimitDelay])
+//  3. [Request.RetryDelay]
+//  4. [DefaultRetryDelay]
 //
-// Before sleeping, Do enforces MaxAllowedDelay (default: DefaultMaxAllowedDelay).
-// If the selected delay exceeds this value, Do returns the error without
-// sleeping/retrying.
+// Before sleeping, Do enforces [Request.MaxAllowedDelay] (default:
+// [DefaultMaxAllowedDelay]; negative disables the cap). If the selected delay
+// exceeds this value, Do returns the error without sleeping or retrying.
 //
-// The returned error, if any, is always *Error.
+// The returned error, if any, is always *[Error].
 func (r *Request) Do() error {
 	r.Attempts = 0
 	r.clearResponse()

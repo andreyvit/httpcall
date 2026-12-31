@@ -10,14 +10,14 @@ import (
 )
 
 // ErrorCategory is an application-defined classification that can be attached
-// to an Error.
+// to an [Error].
 //
 // Categories are intended for business-level routing/handling ("unsupported
 // event", "invalid credentials", "rate limited"), rather than transport-level
 // classification.
 //
 // A category is comparable by identity (pointer): you typically define package
-// globals and check them with errors.Is / Error.IsInCategory.
+// globals and check them with errors.Is or [Error.IsInCategory].
 type ErrorCategory struct {
 	// Name is an arbitrary identifier for the category.
 	//
@@ -31,38 +31,37 @@ func (err *ErrorCategory) Error() string {
 	return err.Name
 }
 
-// Error represents a failed Request.
+// Error represents a failed [Request].
 //
-// Do() returns *Error. The underlying cause is available in Cause and via
-// errors.Unwrap / errors.Is / errors.As.
+// [Request.Do] returns *[Error]. The underlying cause is available in Cause and
+// via errors.Unwrap, errors.Is, and errors.As.
 //
 // The intent is to make logging/observability easy: Error stores the request
 // identity, status code (if any), the raw response body, and flags used by
 // retry logic.
 type Error struct {
-	// CallID is copied from Request.CallID.
+	// CallID is copied from [Request.CallID].
 	CallID string
 
 	// IsNetwork is true for errors that occurred before a valid HTTP response was
 	// received (DNS, timeouts, interrupted reads, etc), and for some parsing
-	// failures that heuristically look like "we didn't get the expected API
-	// response at all".
+	// failures that heuristically look like the expected API response was not
+	// received at all.
 	IsNetwork bool
 
-	// IsRetriable controls retry behavior in Do().
-	// It is set by httpcall (see Request.Do) but can be overridden
-	// by hooks.
+	// IsRetriable controls retry behavior in [Request.Do].
+	// It is set by httpcall (see [Request.Do]) but can be overridden by hooks.
 	IsRetriable bool
 
 	// RetryDelay optionally overrides the delay before the next retry attempt.
 	//
-	// In Do(), RetryDelay is initialized before calling Request.Failed (if it was
-	// still zero), so Failed hooks can read and adjust it. The default
-	// initialization order is:
+	// In [Request.Do], RetryDelay is initialized before calling [Request.Failed]
+	// (if it was still zero), so Failed hooks can read and adjust it. The
+	// default initialization order is:
 	//
-	//   1. Request.RateLimitDelay (computed from headers)
-	//   2. Request.RetryDelay
-	//   3. DefaultRetryDelay
+	//   1. [Request.RateLimitDelay] (computed from headers)
+	//   2. [Request.RetryDelay]
+	//   3. [DefaultRetryDelay]
 	RetryDelay time.Duration
 
 	// StatusCode is the HTTP status code, or 0 if a response was never received.
@@ -81,14 +80,16 @@ type Error struct {
 	// RawResponseBody contains the response body read by httpcall, if any.
 	RawResponseBody []byte
 
-	// PrintResponseBody controls whether Error() includes RawResponseBody inline.
-	// This is useful for logs, but should be used with care if responses might
-	// contain secrets.
+	// PrintResponseBody controls whether [Error.Error] and [Error.ShortError]
+	// include RawResponseBody inline. It defaults to true for non-2xx, parse,
+	// and validation errors, and false for body read errors. Set it to false
+	// in [Request.ParseErrorResponse] or [Request.Failed] when responses may
+	// contain secrets or PII.
 	PrintResponseBody bool
 
 	// Cause is the underlying error (network failure, JSON parsing error, a
 	// validation error, etc). URL errors from request setup and transport
-	// omit userinfo and query strings from their URL field.
+	// omit userinfo, query strings, and fragments from their URL field.
 	Cause error
 
 	category1      *ErrorCategory
@@ -98,8 +99,8 @@ type Error struct {
 
 // Error formats the error with request identity (CallID/status) when available.
 //
-// If PrintResponseBody is true, Error may include the response body in the
-// message. See ShortError for a more compact variant.
+// If PrintResponseBody is true, Error includes the response body inline.
+// See [Error.ShortError] for a more compact variant.
 func (e *Error) Error() string {
 	return e.customError(true)
 }
@@ -206,8 +207,8 @@ func (e *Error) AddCategory(cat *ErrorCategory) *Error {
 	return e
 }
 
-// Is implements a custom errors.Is behavior: comparing an Error against an
-// *ErrorCategory checks category membership.
+// Is implements custom errors.Is matching: comparing an [Error] against an
+// *[ErrorCategory] checks category membership via [Error.IsInCategory].
 func (e *Error) Is(target error) bool {
 	if cat, ok := target.(*ErrorCategory); ok {
 		return e.IsInCategory(cat)

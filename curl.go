@@ -7,10 +7,12 @@ import (
 )
 
 // Curl prepares the request and returns a curl command for debugging.
-// The command exposes credentials in the URL, sorted headers and body.
-// It uses --data-raw for non-empty RawRequestBody and does not read a
-// caller-supplied HTTPRequest.Body. Shell arguments cannot represent NUL.
-// Runtime preparation errors produce a shell comment.
+// The command exposes credentials in the URL, sorted headers, and body.
+// It uses -I for HEAD, --globoff when the URL contains brackets or braces,
+// and --data-raw for non-empty [Request.RawRequestBody] (including encoded
+// forms). It does not read a caller-supplied [Request.HTTPRequest] body stream.
+// Shell arguments cannot represent NUL bytes. Runtime preparation errors
+// produce a shell comment quoted with [ShellQuote].
 func (r *Request) Curl() string {
 	if err := r.init(); err != nil {
 		return "# curl unavailable: " + ShellQuote(strconv.Quote(err.Error()))

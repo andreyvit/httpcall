@@ -8,18 +8,18 @@ import (
 )
 
 // DefaultRateLimitExtraBuffer is added to header-derived delays returned by
-// ComputeDefaultRateLimitDelay.
+// [ComputeDefaultRateLimitDelay].
 //
 // This is a pragmatic clock-skew / timing buffer: even if a server says "retry
 // in 30 seconds", it's often safer to wait a bit longer to avoid immediately
 // hitting the limit again.
 //
-// Note: a Request's RateLimitExtraBuffer uses 0 to mean "use the default".
-// To effectively disable the buffer, set Request.RateLimitExtraBuffer to 1ns.
+// Note: [Request.RateLimitExtraBuffer] uses 0 to mean use the default.
+// To effectively disable the buffer, set [Request.RateLimitExtraBuffer] to 1ns.
 const DefaultRateLimitExtraBuffer = time.Second
 
-// DefaultRateLimitFallbackDelay is used by ComputeDefaultRateLimitDelay when a
-// response appears to be rate-limited (HTTP 429 or remaining==0), but none of
+// DefaultRateLimitFallbackDelay is used by [ComputeDefaultRateLimitDelay] when
+// a response appears to be rate-limited (HTTP 429 or remaining==0), but none of
 // the supported headers provide a concrete retry time.
 //
 // This is intentionally conservative: without a reset time, retrying too
@@ -27,7 +27,7 @@ const DefaultRateLimitExtraBuffer = time.Second
 const DefaultRateLimitFallbackDelay = time.Minute
 
 // DefaultMinRateLimitDelay is the default minimum delay returned by
-// ComputeDefaultRateLimitDelay.
+// [ComputeDefaultRateLimitDelay].
 //
 // This is a safety net against returning zero/negative delays when a server's
 // rate-limit reset time is already in the past (clock skew, stale headers, etc).
@@ -35,14 +35,15 @@ const DefaultMinRateLimitDelay = time.Second
 
 // DefaultMaxAllowedDelay is the default upper bound for retry sleeps.
 //
-// If a computed retry delay exceeds this value, Do() returns the error without
-// sleeping/retrying. This avoids requests getting stuck behind very long retry
-// windows (for example, 15-minute rate limits) when the caller would rather
-// handle the situation explicitly.
+// If a computed retry delay exceeds [Request.MaxAllowedDelay] (or this default
+// when unset), [Request.Do] returns the error without sleeping or retrying.
+// This avoids requests getting stuck behind very long retry windows (for
+// example, 15-minute rate limits) when the caller would rather handle the
+// situation explicitly.
 const DefaultMaxAllowedDelay = 65 * time.Second
 
-// NoRateLimitDelay is a ComputeRateLimitDelay implementation that disables
-// rate-limit based delay computation.
+// NoRateLimitDelay is a [Request.ComputeRateLimitDelay] implementation that
+// disables rate-limit based delay computation.
 //
 // It always returns 0.
 func NoRateLimitDelay(_ *Request) time.Duration {
@@ -50,22 +51,23 @@ func NoRateLimitDelay(_ *Request) time.Duration {
 }
 
 // ComputeDefaultRateLimitDelay computes a retry delay from common rate-limit
-// headers on r.HTTPResponse.
+// headers on [Request.HTTPResponse].
 //
-// Supported signals:
+// A response is treated as rate-limited on HTTP 429 (Too Many Requests) or when
+// RateLimit-Remaining / X-Ratelimit-Remaining equals 0.
 //
-//   - HTTP 429 (Too Many Requests)
-//   - X-Ratelimit-Remaining / RateLimit-Remaining == 0
-//   - Retry-After (seconds or HTTP date), including on any HTTP 5xx
-//   - X-Ratelimit-Reset / RateLimit-Reset (Unix seconds, Unix milliseconds, or delta seconds)
-//   - X-Ratelimit-Reset-After (delta seconds, including fractions)
+// Header precedence (malformed values are skipped):
 //
-// The returned delay is at least Request.MinRateLimitDelay (or
-// DefaultMinRateLimitDelay if unset) and includes Request.RateLimitExtraBuffer
-// (or DefaultRateLimitExtraBuffer if unset). If the call appears to be
-// rate-limited but no supported headers provide a concrete retry time, the
-// returned delay falls back to Request.RateLimitFallbackDelay (or
-// DefaultRateLimitFallbackDelay if unset).
+//  1. Retry-After (seconds or HTTP date), also honored on any HTTP 5xx
+//  2. X-Ratelimit-Reset-After (delta seconds, including fractions)
+//  3. RateLimit-Reset, then X-Ratelimit-Reset (delta seconds, Unix seconds when
+//     >= 1e9, or Unix milliseconds when >= 1e12; all accept fractional seconds)
+//
+// The returned delay is at least [Request.MinRateLimitDelay] (default
+// [DefaultMinRateLimitDelay]) and includes [Request.RateLimitExtraBuffer]
+// (default [DefaultRateLimitExtraBuffer]). If the response is rate-limited but
+// provides no usable timing header, the delay falls back to
+// [Request.RateLimitFallbackDelay] (default [DefaultRateLimitFallbackDelay]).
 //
 // Without a rate-limit signal or a valid Retry-After on 5xx, the result is 0.
 func ComputeDefaultRateLimitDelay(r *Request) time.Duration {

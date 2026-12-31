@@ -261,7 +261,8 @@ type Request struct {
 	// Duration measures the time spent inside a single attempt.
 	Duration time.Duration
 
-	initDone bool
+	initDone     bool
+	bodyConsumed bool
 }
 
 // BasicAuth holds credentials for HTTP Basic authentication.
@@ -434,8 +435,17 @@ func (r *Request) Init() {
 	}
 	r.initDone = true
 
-	if r.Context == nil {
-		r.Context = context.Background()
+	if r.HTTPRequest != nil {
+		if r.Context == nil {
+			r.Context = r.HTTPRequest.Context()
+		} else {
+			r.HTTPRequest = r.HTTPRequest.WithContext(r.Context)
+		}
+	} else {
+		r.bodyConsumed = true
+		if r.Context == nil {
+			r.Context = context.Background()
+		}
 	}
 	if r.HTTPRequest == nil {
 		for k, v := range r.PathParams {
@@ -536,21 +546,21 @@ func (r *Request) Init() {
 //
 // The returned error, if any, is always *Error.
 func (r *Request) Do() error {
+	r.Attempts = 0
+	r.clearResponse()
+	r.LastRetryDelay = 0
+	r.Duration = 0
 	r.Init()
 
-	r.Attempts = 0 // reset in case we're doing same request twice
 	for {
 		r.Attempts++
-
 		if r.ShouldStart != nil {
 			if err := r.ShouldStart(r); err != nil {
-				return &Error{
-					CallID: r.CallID,
-					Cause:  err,
-				}
+				r.Attempts--
+				r.Error = &Error{CallID: r.CallID, Cause: err}
+				break
 			}
 		}
-
 		if r.Started != nil {
 			r.Started(r)
 		}
@@ -578,7 +588,10 @@ func (r *Request) Do() error {
 		if r.Error != nil && r.Failed != nil {
 			r.Failed(r)
 		}
-		if r.Error == nil || !r.Error.IsRetriable || r.Attempts >= r.MaxAttempts {
+		if r.Error == nil || !r.Error.IsRetriable || r.retryCanceled() || r.Attempts >= r.MaxAttempts {
+			break
+		}
+		if r.bodyConsumed && hasBody(r.HTTPRequest) && r.HTTPRequest.GetBody == nil {
 			break
 		}
 
@@ -592,9 +605,12 @@ func (r *Request) Do() error {
 
 		r.LastRetryDelay = r.Error.RetryDelay
 		sleep(r.Context, r.Error.RetryDelay)
+		if r.retryCanceled() {
+			break
+		}
 	}
 
-	if r.Finished != nil {
+	if r.Attempts > 0 && r.Finished != nil {
 		r.Finished(r)
 	}
 
@@ -603,6 +619,31 @@ func (r *Request) Do() error {
 		return nil
 	}
 	return r.Error
+}
+
+func (r *Request) retryCanceled() bool {
+	err := r.Context.Err()
+	if err == nil {
+		return false
+	}
+	r.Error.IsRetriable = false
+	if r.Error.Cause == nil {
+		r.Error.Cause = err
+	} else if !errors.Is(r.Error.Cause, err) {
+		r.Error.Cause = fmt.Errorf("%w (%w)", r.Error.Cause, err)
+	}
+	return true
+}
+
+func hasBody(req *http.Request) bool {
+	return req.Body != nil && req.Body != http.NoBody
+}
+
+func (r *Request) clearResponse() {
+	r.Error = nil
+	r.HTTPResponse = nil
+	r.RawResponseBody = nil
+	r.RateLimitDelay = 0
 }
 
 func (r *Request) doOnce() *Error {
@@ -616,7 +657,22 @@ func (r *Request) doOnce() *Error {
 		maxLen = DefaultMaxResponseLength
 	}
 
-	resp, err := client.Do(r.HTTPRequest)
+	req := r.HTTPRequest.Clone(r.HTTPRequest.Context())
+	r.clearResponse()
+	if hasBody(req) {
+		if r.bodyConsumed {
+			if req.GetBody == nil {
+				return &Error{CallID: r.CallID, Message: "cannot replay request body without GetBody"}
+			}
+			body, err := req.GetBody()
+			if err != nil {
+				return &Error{CallID: r.CallID, Cause: err}
+			}
+			req.Body = body
+		}
+		r.bodyConsumed = true
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return &Error{
 			CallID:      r.CallID,

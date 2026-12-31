@@ -560,12 +560,9 @@ func TestRequest_StatusCode(t *testing.T) {
 }
 
 func TestRequest_Do_DefaultRetryDelayAndOverrideRetryDelay(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	var calls int
 	r := &Request{
-		Context:     ctx,
+
 		CallID:      "Delay",
 		Method:      http.MethodGet,
 		Path:        "https://example.com",
@@ -587,10 +584,6 @@ func TestRequest_Do_DefaultRetryDelayAndOverrideRetryDelay(t *testing.T) {
 		})},
 		ParseErrorResponse: func(r *Request) {},
 	}
-	r.Failed = func(r *Request) {
-		cancel() // ensures DefaultRetryDelay does not actually sleep
-	}
-
 	if err := r.Do(); err != nil {
 		t.Fatalf("err=%v", err)
 	}

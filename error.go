@@ -113,58 +113,67 @@ func (e *Error) ShortError() string {
 }
 func (e *Error) customError(withIdentity bool) string {
 	var buf strings.Builder
-	if withIdentity {
-		if e.CallID != "" {
-			buf.WriteString(e.CallID)
-			buf.WriteString(": ")
+	separator := func(sep string) {
+		if buf.Len() > 0 {
+			buf.WriteString(sep)
 		}
+	}
+	if withIdentity {
+		buf.WriteString(e.CallID)
 		if e.StatusCode != 0 {
+			separator(": ")
 			fmt.Fprintf(&buf, "HTTP %d", e.StatusCode)
 		}
 	}
 	if e.IsNetwork {
-		buf.WriteString("network: ")
+		separator(": ")
+		buf.WriteString("network")
 	}
 	if e.Type != "" {
-		buf.WriteString(": ")
+		separator(": ")
 		buf.WriteString(e.Type)
 	}
 	if e.category1 != nil {
-		buf.WriteString(" <")
+		separator(" ")
+		buf.WriteString("<")
 		buf.WriteString(e.category1.Name)
 		buf.WriteString(">")
 	}
 	if e.category2 != nil {
-		buf.WriteString(" <")
+		separator(" ")
+		buf.WriteString("<")
 		buf.WriteString(e.category2.Name)
 		buf.WriteString(">")
 	}
 	for _, cat := range e.moreCategories {
-		buf.WriteString(" <")
+		separator(" ")
+		buf.WriteString("<")
 		buf.WriteString(cat.Name)
 		buf.WriteString(">")
 	}
 	if e.Message != "" {
-		buf.WriteString(": ")
+		separator(": ")
 		buf.WriteString(e.Message)
 	}
 	if e.Path != "" {
-		buf.WriteString(" [at ")
+		separator(" ")
+		buf.WriteString("[at ")
 		buf.WriteString(e.Path)
 		buf.WriteString("]")
 	}
 	if e.Cause != nil {
-		buf.WriteString(": ")
+		separator(": ")
 		buf.WriteString(e.Cause.Error())
 	}
 	if e.PrintResponseBody {
-		buf.WriteString("  // response: ")
+		separator("  // ")
+		buf.WriteString("response: ")
 		if len(e.RawResponseBody) == 0 {
 			buf.WriteString("<empty>")
 		} else if utf8.Valid(e.RawResponseBody) {
 			buf.Write(e.RawResponseBody)
 		} else {
-			return fmt.Sprintf("<binary %d bytes>", len(e.RawResponseBody))
+			fmt.Fprintf(&buf, "<binary %d bytes>", len(e.RawResponseBody))
 		}
 	}
 	return buf.String()

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -105,16 +106,25 @@ func TestErrorFormattingAndCategories(t *testing.T) {
 	if e.IsUnprocessableEntity() {
 		t.Fatalf("unexpected")
 	}
-	_ = e.Error()
-	_ = e.ShortError()
+	const short = "network: bad <cat1> <cat2> <cat3>: nope [at /x]: boom  // response: hi"
+	if e.ShortError() != short || e.Error() != "Call: HTTP 400: "+short {
+		t.Fatalf("%q / %q", e.Error(), e.ShortError())
+	}
+	wrapped := fmt.Errorf("outer: %w", e)
+	if !errors.Is(wrapped, c1) || errors.Is(wrapped, &ErrorCategory{Name: "cat1"}) || !errors.Is(wrapped, e.Cause) {
+		t.Fatal(wrapped)
+	}
+	if got := (&Error{PrintResponseBody: true}).ShortError(); got != "response: <empty>" {
+		t.Fatal(got)
+	}
 
-	_ = (&Error{PrintResponseBody: true}).Error()
-
-	e2 := &Error{
+	e2 := &Error{CallID: "Fetch", StatusCode: 400, Message: "bad",
 		PrintResponseBody: true,
 		RawResponseBody:   []byte{0xff, 0xfe},
 	}
-	_ = e2.Error()
+	if got := e2.Error(); got != "Fetch: HTTP 400: bad  // response: <binary 2 bytes>" || e2.ShortError() != "bad  // response: <binary 2 bytes>" {
+		t.Fatal(got)
+	}
 }
 
 func TestError_AddCategorySupportsMany(t *testing.T) {
@@ -212,5 +222,22 @@ func TestRequest_MaxResponseLengthUnlimited(t *testing.T) {
 	}
 	if err := r.Do(); err != nil {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestRedactedURL(t *testing.T) {
+	cause := errors.New("offline")
+	const raw = "https://user:pass@example.com/x?token=secret"
+	original := &url.Error{Op: "Get", URL: raw, Err: cause}
+	err := &Error{CallID: "Fetch", IsNetwork: true, Cause: sanitizeURLError(original)}
+	var ue *url.Error
+	if got := err.Error(); got != `Fetch: network: Get "https://example.com/x": offline` || original.URL != raw || !errors.As(err, &ue) || !errors.Is(err, cause) {
+		t.Fatal(got)
+	}
+	r := retryRequest(func(*http.Request) (*http.Response, error) { return nil, cause })
+	r.Path = raw
+	r.MaxAttempts = 1
+	if got := r.Do().Error(); got != `network: Get "https://example.com/x": offline` {
+		t.Fatal(got)
 	}
 }

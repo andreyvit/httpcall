@@ -678,7 +678,7 @@ func (r *Request) doOnce() *Error {
 			CallID:      r.CallID,
 			IsNetwork:   true,
 			IsRetriable: true,
-			Cause:       err,
+			Cause:       sanitizeURLError(err),
 		}
 	}
 	defer resp.Body.Close()
@@ -695,7 +695,8 @@ func (r *Request) doOnce() *Error {
 			CallID:      r.CallID,
 			IsNetwork:   isNetwork,
 			IsRetriable: isNetwork,
-			Cause:       err,
+			StatusCode:  resp.StatusCode, RawResponseBody: r.RawResponseBody,
+			Cause: sanitizeURLError(err),
 		}
 	}
 
@@ -711,14 +712,15 @@ func (r *Request) doOnce() *Error {
 		} else {
 			err = json.Unmarshal(r.RawResponseBody, r.OutputPtr)
 			if err != nil {
-				isNetwork = (len(r.RawResponseBody) == 0 || (r.RawResponseBody[0] != '{' && r.RawResponseBody[0] != '['))
+				body := bytes.TrimLeft(r.RawResponseBody, " \t\r\n")
+				isNetwork = len(body) == 0 || (body[0] != '{' && body[0] != '[')
 			}
 		}
 		if err != nil {
 			return &Error{
 				CallID:            r.CallID,
 				IsNetwork:         isNetwork,
-				IsRetriable:       isNetwork,
+				IsRetriable:       isNetwork && r.IsIdempotent(),
 				StatusCode:        resp.StatusCode,
 				Message:           "error parsing response",
 				RawResponseBody:   r.RawResponseBody,
@@ -813,7 +815,12 @@ type limitedReader struct {
 
 func (l *limitedReader) Read(p []byte) (n int, err error) {
 	if l.N <= 0 {
-		return 0, ErrResponseTooLong
+		var one [1]byte
+		n, err := l.R.Read(one[:])
+		if n > 0 {
+			return 0, ErrResponseTooLong
+		}
+		return 0, err
 	}
 	if int64(len(p)) > l.N {
 		p = p[0:l.N]
@@ -821,4 +828,25 @@ func (l *limitedReader) Read(p []byte) (n int, err error) {
 	n, err = l.R.Read(p)
 	l.N -= int64(n)
 	return
+}
+
+// Work on the raw string because the URL itself may have failed to parse.
+func sanitizeURLError(err error) error {
+	ue, ok := err.(*url.Error)
+	if !ok {
+		return err
+	}
+	clean := *ue
+	raw, _, _ := strings.Cut(ue.URL, "?")
+	if i := strings.Index(raw, "//"); i >= 0 {
+		authority, _, _ := strings.Cut(raw[i+2:], "/")
+		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+			raw = raw[:i+2] + raw[i+2+at+1:]
+		}
+	}
+	clean.URL = raw
+	if _, ok := ue.Err.(*url.Error); ok {
+		clean.Err = sanitizeURLError(ue.Err)
+	}
+	return &clean
 }

@@ -1,6 +1,7 @@
 package httpcall
 
 import (
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -103,19 +104,40 @@ func computeDefaultRateLimitDelay(resp *http.Response, now time.Time, minDelay, 
 			isLimited = (err == nil && remaining == 0)
 		}
 	}
+	serverError := resp.StatusCode >= 500 && resp.StatusCode <= 599
+	if !isLimited && !serverError {
+		return 0
+	}
+	if d, ok := parseRetryAfter(resp, now); ok {
+		return bufferedDelay(d, minDelay, extraBuffer)
+	}
 	if !isLimited {
 		return 0
 	}
-
-	if d, ok := parseRetryAfter(resp, now); ok {
-		return max(minDelay, d+extraBuffer)
-	}
-
 	if d, ok := parseResetDelay(resp, now); ok {
-		return max(minDelay, d+extraBuffer)
+		return bufferedDelay(d, minDelay, extraBuffer)
 	}
-
 	return max(minDelay, fallback)
+}
+
+func bufferedDelay(d, minDelay, extra time.Duration) time.Duration {
+	if extra > 0 && d > math.MaxInt64-extra {
+		return math.MaxInt64
+	}
+	return max(minDelay, d+extra)
+}
+
+func parseSeconds(value string) (float64, bool) {
+	n, err := strconv.ParseFloat(value, 64)
+	return n, err == nil && n >= 0 && !math.IsInf(n, 0)
+}
+
+func deltaSeconds(seconds float64) time.Duration {
+	ns := seconds * float64(time.Second)
+	if ns >= math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return time.Duration(ns)
 }
 
 func headerGetAny(h http.Header, keys ...string) string {
@@ -132,8 +154,8 @@ func parseRetryAfter(resp *http.Response, now time.Time) (time.Duration, bool) {
 	if retryAfter == "" {
 		return 0, false
 	}
-	if secs, err := strconv.ParseInt(retryAfter, 10, 64); err == nil && secs >= 0 {
-		return time.Duration(secs) * time.Second, true
+	if secs, ok := parseSeconds(retryAfter); ok {
+		return deltaSeconds(secs), true
 	}
 	if when, err := http.ParseTime(retryAfter); err == nil {
 		return when.Sub(now), true
@@ -145,32 +167,23 @@ func parseRetryAfter(resp *http.Response, now time.Time) (time.Duration, bool) {
 }
 
 func parseResetDelay(resp *http.Response, now time.Time) (time.Duration, bool) {
-	resetStr := headerGetAny(resp.Header,
-		"X-Ratelimit-Reset-After",
-		"RateLimit-Reset",
-		"X-Ratelimit-Reset",
-	)
-	if resetStr == "" {
-		return 0, false
+	for _, key := range []string{"X-Ratelimit-Reset-After", "RateLimit-Reset", "X-Ratelimit-Reset"} {
+		n, ok := parseSeconds(resp.Header.Get(key))
+		if !ok {
+			continue
+		}
+		if key == "X-Ratelimit-Reset-After" || n < 1e9 {
+			return deltaSeconds(n), true
+		}
+		// Large reset values indicate Unix timestamps in seconds or milliseconds.
+		if n >= 1e12 {
+			if n >= math.MaxInt64 {
+				return math.MaxInt64, true
+			}
+			return time.UnixMilli(int64(n)).Sub(now), true
+		}
+		seconds, fraction := math.Modf(n)
+		return time.Unix(int64(seconds), int64(fraction*1e9)).Sub(now), true
 	}
-
-	resetNum, err := strconv.ParseInt(resetStr, 10, 64)
-	if err != nil {
-		return 0, false
-	}
-
-	// Heuristics:
-	// - < 1e9: delta seconds (reset-after)
-	// - >= 1e12: unix milliseconds
-	// - otherwise: unix seconds
-	switch {
-	case resetNum < 1_000_000_000:
-		return time.Duration(resetNum) * time.Second, true
-	case resetNum >= 1_000_000_000_000:
-		resetTime := time.UnixMilli(resetNum)
-		return resetTime.Sub(now), true
-	default:
-		resetTime := time.Unix(resetNum, 0)
-		return resetTime.Sub(now), true
-	}
+	return 0, false
 }

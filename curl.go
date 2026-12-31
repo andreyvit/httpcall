@@ -2,7 +2,7 @@ package httpcall
 
 import (
 	"fmt"
-	"net/url"
+
 	"sort"
 	"strings"
 )
@@ -25,9 +25,17 @@ func (r *Request) Curl() string {
 	var buf strings.Builder
 	buf.WriteString("curl")
 	buf.WriteString(" -i")
-	if r.HTTPRequest.Method != "GET" {
+	switch method := r.HTTPRequest.Method; method {
+	case "GET":
+	case "HEAD":
+		buf.WriteString(" -I")
+	default:
 		buf.WriteString(" -X")
-		buf.WriteString(r.HTTPRequest.Method)
+		quoted := ShellQuote(method)
+		if quoted != method {
+			buf.WriteByte(' ')
+		}
+		buf.WriteString(quoted)
 	}
 	keys := make([]string, 0, len(r.HTTPRequest.Header))
 	for k := range r.HTTPRequest.Header {
@@ -40,18 +48,8 @@ func (r *Request) Curl() string {
 			buf.WriteString(ShellQuote(k + ": " + v))
 		}
 	}
-	if r.Input == nil && len(r.RawRequestBody) > 0 {
-		buf.WriteString(" -d ")
-		buf.WriteString(ShellQuote(string(r.RawRequestBody)))
-	} else if bodyValues, ok := r.Input.(url.Values); ok {
-		for k, vv := range bodyValues {
-			for _, v := range vv {
-				buf.WriteString(" -d ")
-				buf.WriteString(ShellQuote(k + "=" + v))
-			}
-		}
-	} else if len(r.RawRequestBody) > 0 {
-		buf.WriteString(" -d ")
+	if len(r.RawRequestBody) > 0 {
+		buf.WriteString(" --data-raw ")
 		buf.WriteString(ShellQuote(string(r.RawRequestBody)))
 	}
 	buf.WriteString(" ")
@@ -61,36 +59,11 @@ func (r *Request) Curl() string {
 
 // ShellQuote quotes a string for use as a single shell argument.
 //
-// It prefers single quotes when possible, and falls back to double quotes with
-// backslash escaping when the string contains single quotes.
+// It uses POSIX single quotes when the argument needs escaping.
 func ShellQuote(source string) string {
-	const specialChars = "\\'\"`${[|&;<>()*?! \t\n~"
-	const specialInDouble = "$\\\"!"
-
-	var buf strings.Builder
-	buf.Grow(len(source) + 10)
-
-	// pick quotation style, preferring single quotes
-	if !strings.ContainsAny(source, specialChars) {
-		buf.WriteString(source)
-	} else if !strings.ContainsRune(source, '\'') {
-		buf.WriteByte('\'')
-		buf.WriteString(source)
-		buf.WriteByte('\'')
-	} else {
-		buf.WriteByte('"')
-		for {
-			i := strings.IndexAny(source, specialInDouble)
-			if i < 0 {
-				break
-			}
-			buf.WriteString(source[:i])
-			buf.WriteByte('\\')
-			buf.WriteByte(source[i])
-			source = source[i+1:]
-		}
-		buf.WriteString(source)
-		buf.WriteByte('"')
+	const specialChars = "\\'\"`${[|&;<>()*?! \t\n~}\r]"
+	if source != "" && source[0] != '#' && !strings.ContainsAny(source, specialChars) {
+		return source
 	}
-	return buf.String()
+	return "'" + strings.ReplaceAll(source, "'", "'\\''") + "'"
 }

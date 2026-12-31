@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -25,13 +26,16 @@ func TestShellQuote(t *testing.T) {
 			t.Fatalf("got %q", got)
 		}
 	})
-	t.Run("DoubleQuotesWithEscapes", func(t *testing.T) {
-		got := ShellQuote(`a'b$"c\!`)
-		want := `"a'b\$\"c\\\!"`
-		if got != want {
-			t.Fatalf("got %q, want %q", got, want)
+	for _, word := range []string{"", "a'b`printf hi`", "!", "#comment", "a\rb", "a\nb", "a b", "$x", "a'b$\"c\\!"} {
+		quoted := ShellQuote(word)
+		if !strings.HasPrefix(quoted, "'") {
+			t.Errorf("unquoted: %q", quoted)
 		}
-	})
+		out, err := exec.Command("sh", "-c", "printf %s "+quoted).Output()
+		if err != nil || string(out) != word {
+			t.Errorf("%q: %q %v", quoted, out, err)
+		}
+	}
 }
 
 func TestJoinURLPath(t *testing.T) {

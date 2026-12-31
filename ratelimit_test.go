@@ -1,6 +1,7 @@
 package httpcall
 
 import (
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -403,5 +404,45 @@ func TestRequest_Do_MaxAllowedDelayPreventsRetry(t *testing.T) {
 	}
 	if r.Attempts != 1 {
 		t.Fatalf("Attempts=%d", r.Attempts)
+	}
+}
+
+func TestServerRetryAfter(t *testing.T) {
+	for _, status := range []int{503, 529} {
+		resp := rateLimitResponse(status, "", "")
+		for value, want := range map[string]time.Duration{"": 0, "bad": 0, "1.5": 2500 * time.Millisecond, "9223372036854775807": math.MaxInt64, "9223372036": math.MaxInt64} {
+			resp.Header.Set("Retry-After", value)
+			if got := ComputeDefaultRateLimitDelay(&Request{HTTPResponse: resp}); got != want {
+				t.Errorf("%d %q: %v want %v", status, value, got, want)
+			}
+		}
+	}
+}
+
+func TestResetFallback(t *testing.T) {
+	resp := rateLimitResponse(200, "", "3")
+	resp.Header.Set("RateLimit-Remaining", "0")
+	resp.Header.Set("RateLimit-Reset", "bad")
+	for value, want := range map[string]time.Duration{"1.25": 2250 * time.Millisecond, "NaN": 4 * time.Second, "-1": 4 * time.Second, "Inf": 4 * time.Second, "1000000000": 1000000001 * time.Second, "1e30": math.MaxInt64} {
+		resp.Header.Set("X-RateLimit-Reset-After", value)
+		if got := ComputeDefaultRateLimitDelay(&Request{HTTPResponse: resp}); got != want {
+			t.Errorf("%q: %v want %v", value, got, want)
+		}
+	}
+}
+
+func TestRateLimitRetry(t *testing.T) {
+	calls := 0
+	r := retryRequest(func(*http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"0.001"}}}, nil
+		}
+		return &http.Response{StatusCode: 200}, nil
+	})
+	r.MinRateLimitDelay = 1
+	r.RateLimitExtraBuffer = 1
+	if err := r.Do(); err != nil || calls != 2 || r.LastRetryDelay != time.Millisecond+1 {
+		t.Fatalf("calls=%d delay=%v err=%v", calls, r.LastRetryDelay, err)
 	}
 }

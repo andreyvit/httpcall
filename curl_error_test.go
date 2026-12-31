@@ -40,7 +40,7 @@ func TestRequest_Curl(t *testing.T) {
 		" -XPOST" +
 		" -H " + ShellQuote("Content-Type: application/json") +
 		" -H " + ShellQuote("X-Test: hello world") +
-		" -d " + ShellQuote(`{"a":1}`) +
+		" --data-raw " + ShellQuote(`{"a":1}`) +
 		" " + ShellQuote(r.HTTPRequest.URL.String())
 
 	if got := r.Curl(); got != want {
@@ -58,7 +58,7 @@ func TestRequest_Curl_FormInput(t *testing.T) {
 		},
 	}
 	curl := r.Curl()
-	if !strings.Contains(curl, " -d a=1") || !strings.Contains(curl, " -d b=2") {
+	if !strings.Contains(curl, " --data-raw 'a=1&b=2'") {
 		t.Fatalf("curl=%q", curl)
 	}
 }
@@ -72,7 +72,7 @@ func TestRequest_Curl_RawBodyWhenInputNil(t *testing.T) {
 		Headers:        http.Header{"Content-Type": {"application/json"}},
 	}
 	curl := r.Curl()
-	if !strings.Contains(curl, " -d '{\"x\":1}'") {
+	if !strings.Contains(curl, " --data-raw '{\"x\":1}'") {
 		t.Fatalf("curl=%q", curl)
 	}
 }
@@ -238,6 +238,17 @@ func TestRedactedURL(t *testing.T) {
 	r.Path = raw
 	r.MaxAttempts = 1
 	if got := r.Do().Error(); got != `network: Get "https://example.com/x": offline` {
+		t.Fatal(got)
+	}
+}
+
+func TestCurlMethodAndRawForm(t *testing.T) {
+	r := Request{Method: "HEAD", Path: "https://example.com"}
+	if got := r.Curl(); got != "curl -i -I https://example.com" {
+		t.Fatal(got)
+	}
+	post := Request{Method: "M!", Path: "https://example.com", Input: url.Values{"a": {"b"}}, RawRequestBody: []byte("@file")}
+	if got := post.Curl(); got != "curl -i -X 'M!' --data-raw @file https://example.com" {
 		t.Fatal(got)
 	}
 }

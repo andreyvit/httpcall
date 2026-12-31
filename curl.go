@@ -1,6 +1,7 @@
 package httpcall
 
 import (
+	"fmt"
 	"net/url"
 	"sort"
 	"strings"
@@ -17,7 +18,9 @@ import (
 // Curl calls Init(), so it reflects the prepared HTTPRequest (including any
 // marshaled body).
 func (r *Request) Curl() string {
-	r.Init()
+	if err := r.init(); err != nil {
+		return fmt.Sprintf("# curl unavailable: %q", err.Error())
+	}
 
 	var buf strings.Builder
 	buf.WriteString("curl")

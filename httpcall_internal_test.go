@@ -46,27 +46,6 @@ func TestJoinURLPath(t *testing.T) {
 	}
 }
 
-func TestBuildURL(t *testing.T) {
-	u := buildURL("https://example.com/api", "/v1/x", url.Values{"q": {"1"}})
-	if u.String() != "https://example.com/api/v1/x?q=1" {
-		t.Fatalf("got %q", u.String())
-	}
-
-	u = buildURL("", "https://a.example/x", nil)
-	if u.String() != "https://a.example/x" {
-		t.Fatalf("got %q", u.String())
-	}
-}
-
-func TestMustPanics(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Fatalf("expected panic")
-		}
-	}()
-	_ = must(123, errors.New("boom"))
-}
-
 func TestLimitedReader(t *testing.T) {
 	lr := &limitedReader{R: bytes.NewReader([]byte("0123456789")), N: 5}
 	b, err := io.ReadAll(lr)
@@ -154,7 +133,7 @@ func TestRequest_InitBuildsURLAndHeaders(t *testing.T) {
 	}
 	r.Init()
 
-	if got := r.HTTPRequest.URL.String(); got != "https://example.com/api/v1/hello%252Fworld?q=1" {
+	if got := r.HTTPRequest.URL.String(); got != "https://example.com/api/v1/hello%2Fworld?q=1" {
 		t.Fatalf("got %q", got)
 	}
 	if got := r.HTTPRequest.Header.Get("X-Foo"); got != "bar" {

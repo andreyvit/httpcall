@@ -27,6 +27,8 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 )
@@ -282,11 +284,21 @@ type BasicAuth struct {
 func (r *Request) Clone() *Request {
 	result := new(Request)
 	*result = *r
-	if result.QueryParams != nil {
-		result.QueryParams = maps.Clone(result.QueryParams)
+	result.QueryParams = maps.Clone(r.QueryParams)
+	for key, v := range r.QueryParams {
+		result.QueryParams[key] = slices.Clone(v)
 	}
-	if result.Headers != nil {
-		result.Headers = maps.Clone(result.Headers)
+	result.Headers = r.Headers.Clone()
+	result.PathParams = maps.Clone(r.PathParams)
+	result.UserData = maps.Clone(r.UserData)
+	if r.HTTPRequest != nil {
+		result.HTTPRequest = r.HTTPRequest.Clone(r.HTTPRequest.Context())
+		if r.initDone {
+			result.Headers = result.HTTPRequest.Header
+		}
+		if hasBody(result.HTTPRequest) {
+			result.bodyConsumed = true
+		}
 	}
 	return result
 }
@@ -296,8 +308,11 @@ func (r *Request) Clone() *Request {
 //
 // This could be used by outer layers to disallow mutations in read-only mode.
 func (r *Request) IsIdempotent() bool {
-	r.Init()
-	return r.HTTPRequest.Method == http.MethodGet || r.HTTPRequest.Method == http.MethodHead
+	method := r.Method
+	if r.HTTPRequest != nil && r.HTTPRequest.Method != "" {
+		method = r.HTTPRequest.Method
+	}
+	return method == http.MethodGet || method == http.MethodHead
 }
 
 // StatusCode returns the HTTP status code from the last response, or 0 if the
@@ -430,97 +445,95 @@ func (r *Request) OnValidate(f func() error) {
 //   - if Method is GET/HEAD and a body is specified
 //   - if FullURLOverride is a relative path not starting with "/"
 func (r *Request) Init() {
-	if r.initDone {
-		return
+	if err := r.init(); err != nil {
+		panic(err)
 	}
-	r.initDone = true
+}
 
-	if r.HTTPRequest != nil {
+func (r *Request) init() error {
+	if r.initDone {
+		return nil
+	}
+	// Build on a copy so a failed initialization can be corrected and retried.
+	next := *r
+	if err := next.prepare(); err != nil {
+		return sanitizeURLError(err)
+	}
+	next.initDone = true
+	*r = next
+	return nil
+}
+
+func (r *Request) prepare() error {
+	if r.HTTPRequest == nil {
+		if r.Method == "" {
+			panic("Method must be specified (or HTTPRequest)")
+		}
+		if r.Context == nil {
+			r.Context = context.Background()
+		}
+		u, err := r.buildURL()
+		if err != nil {
+			return err
+		}
+		var body io.Reader
+		if r.Input != nil || r.RawRequestBody != nil {
+			if r.IsIdempotent() {
+				panic("GET/HEAD incompatible with body (Input / RawRequestBody)")
+			}
+			if r.RawRequestBody == nil {
+				contentType := "application/json"
+				if v, ok := r.Input.(url.Values); ok {
+					r.RawRequestBody = []byte(v.Encode())
+					contentType = "application/x-www-form-urlencoded; charset=utf-8"
+				} else {
+					r.RawRequestBody, err = json.Marshal(r.Input)
+					if err != nil {
+						return err
+					}
+				}
+				if r.RequestBodyContentType == "" {
+					r.RequestBodyContentType = contentType
+				}
+			}
+			body = bytes.NewReader(r.RawRequestBody)
+		}
+		r.HTTPRequest, err = http.NewRequestWithContext(r.Context, r.Method, u.String(), body)
+		if err != nil {
+			return err
+		}
+		r.bodyConsumed = true
+		if body != nil && r.RequestBodyContentType != "" {
+			r.HTTPRequest.Header.Set("Content-Type", r.RequestBodyContentType)
+		}
+	} else {
 		if r.Context == nil {
 			r.Context = r.HTTPRequest.Context()
 		} else {
 			r.HTTPRequest = r.HTTPRequest.WithContext(r.Context)
 		}
-	} else {
-		r.bodyConsumed = true
-		if r.Context == nil {
-			r.Context = context.Background()
-		}
-	}
-	if r.HTTPRequest == nil {
-		for k, v := range r.PathParams {
-			r.Path = strings.ReplaceAll(r.Path, k, url.PathEscape(v))
-		}
-
-		var urlStr string
-		if r.FullURLOverride != "" && strings.Contains(r.FullURLOverride, "://") {
-			urlStr = r.FullURLOverride
-		} else {
-			if r.BaseURL == "" && r.Path == "" {
-				panic("BaseURL and/or Path must be specified (or HTTPRequest)")
-			}
-			u := buildURL(r.BaseURL, r.Path, r.QueryParams)
-			if r.FullURLOverride != "" {
-				if strings.HasPrefix(r.FullURLOverride, "/") {
-					u.Path = r.FullURLOverride
-				} else {
-					panic(fmt.Errorf("FullURLOverride is not absolute and does not start with a slash: %q", r.FullURLOverride))
-				}
-			}
-			urlStr = u.String()
-		}
-
-		if r.Method == "" {
-			panic("Method must be specified (or HTTPRequest)")
-		}
-
-		if r.Input != nil || r.RawRequestBody != nil {
-			if r.Method == http.MethodGet || r.Method == http.MethodHead {
-				panic("GET incompatible with body (Input / RawRequestBody)")
-			}
-
-			if r.RawRequestBody == nil {
-				if v, ok := r.Input.(url.Values); ok {
-					r.RawRequestBody = []byte(v.Encode())
-					if r.RequestBodyContentType == "" {
-						r.RequestBodyContentType = "application/x-www-form-urlencoded; charset=utf-8"
-					}
-				} else {
-					r.RawRequestBody = must(json.Marshal(r.Input))
-					if r.RequestBodyContentType == "" {
-						r.RequestBodyContentType = "application/json"
-					}
-				}
-			}
-
-			r.HTTPRequest = must(http.NewRequestWithContext(r.Context, r.Method, urlStr, bytes.NewReader(r.RawRequestBody)))
-			if r.RequestBodyContentType != "" {
-				r.HTTPRequest.Header.Set("Content-Type", r.RequestBodyContentType)
-			}
-		} else {
-			r.HTTPRequest = must(http.NewRequestWithContext(r.Context, r.Method, urlStr, nil))
-
-			// We allow setting hr.RequestBodyContentType even when it's not
-			// necessary, so that it's easy to provide a default value without
-			// checking the method.
-		}
-	} else {
 		if r.Method == "" {
 			r.Method = r.HTTPRequest.Method
 		}
-		if r.Path == "" {
+		if r.Path == "" && r.HTTPRequest.URL != nil {
 			r.Path = r.HTTPRequest.URL.Path
 		}
+		if r.HTTPRequest.Header == nil {
+			r.HTTPRequest.Header = make(http.Header)
+		}
 	}
-
 	if r.BasicAuth != (BasicAuth{}) {
 		r.HTTPRequest.SetBasicAuth(r.BasicAuth.Username, r.BasicAuth.Password)
 	}
-
-	for k, vv := range r.Headers {
-		r.HTTPRequest.Header[k] = vv
+	for k, v := range r.Headers {
+		key := http.CanonicalHeaderKey(k)
+		if _, ok := r.Headers[key]; ok && k != key {
+			continue
+		}
+		r.HTTPRequest.Header[key] = slices.Clone(v)
 	}
 	r.Headers = r.HTTPRequest.Header
+	return nil
 }
 
 // Do executes the HTTP request with optional retries.
@@ -550,7 +563,10 @@ func (r *Request) Do() error {
 	r.clearResponse()
 	r.LastRetryDelay = 0
 	r.Duration = 0
-	r.Init()
+	if err := r.init(); err != nil {
+		r.Error = &Error{CallID: r.CallID, Cause: err}
+		return r.Error
+	}
 
 	for {
 		r.Attempts++
@@ -761,25 +777,94 @@ func (r *Request) doOnce() *Error {
 	}
 }
 
-func buildURL(baseURL, path string, queryParams url.Values) *url.URL {
-	var u *url.URL
-	if strings.Contains(path, "://") || baseURL == "" {
-		u = must(url.Parse(path))
-	} else {
-		u = must(url.Parse(baseURL))
-		u.Path = joinURLPath(u.Path, path)
+func (r *Request) buildURL() (*url.URL, error) {
+	override := r.FullURLOverride
+	if override != "" && !strings.HasPrefix(override, "/") {
+		if strings.Contains(override, "://") {
+			u, err := url.Parse(override)
+			if err != nil {
+				return nil, err
+			}
+			if u.Scheme != "" && u.Host != "" {
+				return u, nil
+			}
+		}
+		return nil, errors.New("FullURLOverride requires an absolute URL or a path starting with /")
 	}
-	if len(queryParams) > 0 {
-		u.RawQuery = queryParams.Encode()
+	if r.BaseURL == "" && r.Path == "" {
+		panic("BaseURL and/or Path must be specified (or HTTPRequest)")
 	}
-	return u
+	standalone := strings.Contains(r.Path, "://") || r.BaseURL == ""
+	base := r.BaseURL
+	if standalone {
+		base = r.Path
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return nil, err
+	}
+	if len(r.QueryParams) > 0 {
+		u.RawQuery = r.QueryParams.Encode()
+	}
+	if override != "" {
+		v, err := url.ParseRequestURI(override)
+		if err != nil {
+			return nil, err
+		}
+		if strings.HasPrefix(override, "//") || v.Scheme != "" || v.Host != "" {
+			return nil, errors.New("FullURLOverride path must start with a single slash")
+		}
+		u.Path, u.RawPath = v.Path, v.RawPath
+		if strings.Contains(override, "?") {
+			u.RawQuery, u.ForceQuery = v.RawQuery, v.ForceQuery
+		}
+	} else if len(r.PathParams) > 0 {
+		path := r.Path
+		if standalone {
+			path = u.Path
+		}
+		raw := expandPath(path, r.PathParams)
+		if !standalone {
+			raw = joinURLPath(u.EscapedPath(), raw)
+		}
+		u.RawPath = raw
+		u.Path, err = url.PathUnescape(raw)
+		if err != nil {
+			return nil, err
+		}
+	} else if !standalone {
+		u.Path = joinURLPath(u.Path, r.Path)
+	}
+	return u, nil
 }
 
-func must[T any](v T, err error) T {
-	if err != nil {
-		panic(err)
+// Escape literals and substitute parameters in one pass. Neither escaped
+// bytes nor parameter values should be interpreted as more placeholders.
+func expandPath(path string, params map[string]string) string {
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		if k != "" {
+			keys = append(keys, k)
+		}
 	}
-	return v
+	sort.Slice(keys, func(i, j int) bool { return len(keys[i]) > len(keys[j]) })
+	pairs := make([]string, 0, len(keys)*2)
+	for _, k := range keys {
+		pairs = append(pairs, k, url.PathEscape(params[k]))
+	}
+	var seen [256]bool
+	for i := 0; i < len(path); i++ {
+		b := path[i]
+		if seen[b] {
+			continue
+		}
+		seen[b] = true
+		literal := path[i : i+1]
+		if escaped := (&url.URL{Path: literal}).EscapedPath(); escaped != literal {
+			pairs = append(pairs, literal, escaped)
+		}
+	}
+	return strings.NewReplacer(pairs...).Replace(path)
 }
 
 func joinURLPath(base, url string) string {
